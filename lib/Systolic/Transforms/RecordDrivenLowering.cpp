@@ -249,7 +249,10 @@ struct RecordDriven : RecordDrivenOptions {
                << " cycles (read + compute + write), " << plan->blocks.size()
                << " output block(s)";
       // The tiles run once per iteration of the batch loops; the driver reads the count.
-      if (!g.batchLoops.empty())
+      if (!g.batchLoops.empty() && g.repeated)
+        remark << ", repeated by " << g.batchLoops.size() << " loop(s); the enclosing loops run it "
+               << g.batchTrips << " time(s)";
+      else if (!g.batchLoops.empty())
         remark << ", batched: " << g.batchTrips << " batch iteration(s) of " << g.batchLoops.size()
                << " batch loop(s); the enclosing loops run it " << g.batchTrips << " time(s)";
     }

@@ -96,6 +96,20 @@ bool isBatchRefusal(StringRef text) {
   return rest == (StringRef(" (axis P), which is no role of ") + StringRef(&operand, 1)).str();
 }
 
+bool isSplitAxisRefusal(StringRef text) {
+  StringRef rest = text;
+  if (!rest.consume_front("axis ") || rest.empty() || !StringRef("IJK").contains(rest.front()))
+    return false;
+  rest = rest.drop_front();
+  if (!rest.consume_front(" has "))
+    return false;
+  StringRef digits = rest.take_while(llvm::isDigit);
+  unsigned levels = 0;
+  if (digits.empty() || digits.getAsInteger(10, levels) || levels < 2)
+    return false;
+  return rest.drop_front(digits.size()) == " levels, and a box has one";
+}
+
 FailureOr<NestRecordFile> NestRecordFile::load(StringRef path, std::string &error) {
   llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buffer = llvm::MemoryBuffer::getFile(path, /*IsText=*/true);
   if (!buffer) {
@@ -400,7 +414,25 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
       batched = batched && list && list->size() == 1;
     }
   }
-  if (*status != "VERIFIED" && !viewsUnmapped && !batched) {
+  // A coordinate over more than one level, or a loop that repeats the GEMM: not mapped only
+  // because an axis has more than one level. The views keep their closed forms.
+  bool splitAxes = false, outputsMayRepeat = false;
+  if (unmappedViews && !viewsUnmapped && !batched && *status == "VERIFIED_NOT_MAPPED" && !refusals->empty()) {
+    bool only = true, any = false;
+    for (const json::Value &value : *refusals) {
+      std::optional<StringRef> text = value.getAsString();
+      if (text && isSplitAxisRefusal(*text))
+        any = true;
+      else if (text && text->starts_with("two logical outputs may share a cell of C"))
+        outputsMayRepeat = true;
+      else
+        only = false;
+    }
+    splitAxes = only && any;
+    if (!splitAxes)
+      outputsMayRepeat = false;
+  }
+  if (*status != "VERIFIED" && !viewsUnmapped && !batched && !splitAxes) {
     std::string first;
     if (!refusals->empty())
       if (std::optional<StringRef> text = (*refusals)[0].getAsString())
@@ -409,7 +441,7 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   }
   if (!*orderedFold)
     return refuse("the record does not verify the ordered fold");
-  if (!refusals->empty() && !viewsUnmapped && !batched)
+  if (!refusals->empty() && !viewsUnmapped && !batched && !splitAxes)
     return refuse("the record has refusals");
   if (!scope->empty())
     return refuse("the record's claims hold for a range of arguments only, and the lowering is for every value");
@@ -448,7 +480,7 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
     return refuse("");
   if (*otherWrites != 0)
     return refuse("the record says the nest writes memory outside the multiply-accumulate");
-  if ((!*box && !(pointwise && viewsUnmapped) && !batched) || *guard != "true")
+  if ((!*box && !(pointwise && viewsUnmapped) && !batched && !splitAxes) || *guard != "true")
     return refuse("the record's domain is no box");
 
   out.usable = true;
@@ -465,6 +497,8 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   out.outputGathered = outputGathered;
   out.pointwise = pointwise && viewsUnmapped;
   out.batched = batched;
+  out.splitAxes = splitAxes;
+  out.outputsMayRepeat = outputsMayRepeat;
   return out;
 }
 

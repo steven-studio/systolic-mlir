@@ -140,6 +140,7 @@ struct RecordDrivenGemm {
   };
   llvm::SmallVector<BatchLoop, 2> batchLoops;
   int64_t batchTrips = 1; // the iterations of the batch loops together
+  bool repeated = false;  // batchLoops holds loops that repeat the GEMM (no operand reads them)
   Operation *anchor = nullptr; // the nest's outermost loop
   int64_t M = 0, N = 0, K = 0;
   bool tables = false;

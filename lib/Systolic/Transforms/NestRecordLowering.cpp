@@ -46,13 +46,19 @@ struct Form {
   std::array<int64_t, 3> coefficient{0, 0, 0};
   // Of the counters of the batch loops around the band, outermost first (a batched GEMM).
   std::array<int64_t, 2> outer{0, 0};
+  // A coordinate counted over two loops (y = inner extent * first + second): `coefficient` is
+  // then of the first loop's counter and `minor` of the second's, until the two are read as
+  // one coordinate (mergeSplit), after which `minor` is zero as it is everywhere else.
+  std::array<int64_t, 3> minor{0, 0, 0};
   int64_t constant = 0;
 
   bool isConstant() const {
-    return coefficient[0] == 0 && coefficient[1] == 0 && coefficient[2] == 0 && outer[0] == 0 && outer[1] == 0;
+    return coefficient[0] == 0 && coefficient[1] == 0 && coefficient[2] == 0 && outer[0] == 0 && outer[1] == 0 &&
+           minor[0] == 0 && minor[1] == 0 && minor[2] == 0;
   }
   bool operator==(const Form &other) const {
-    return coefficient == other.coefficient && outer == other.outer && constant == other.constant;
+    return coefficient == other.coefficient && outer == other.outer && minor == other.minor &&
+           constant == other.constant;
   }
 };
 
@@ -64,6 +70,11 @@ std::optional<Form> combine(const Form &a, const Form &b, int64_t sign) {
     if (!sum)
       return std::nullopt;
     out.coefficient[p] = *sum;
+    std::optional<int64_t> minorTerm = llvm::checkedMul(sign, b.minor[p]);
+    std::optional<int64_t> minorSum = minorTerm ? llvm::checkedAdd(a.minor[p], *minorTerm) : std::nullopt;
+    if (!minorSum)
+      return std::nullopt;
+    out.minor[p] = *minorSum;
   }
   for (unsigned q = 0; q < 2; ++q) {
     std::optional<int64_t> term = llvm::checkedMul(sign, b.outer[q]);
@@ -87,6 +98,10 @@ std::optional<Form> scaled(const Form &a, int64_t factor) {
     if (!product)
       return std::nullopt;
     out.coefficient[p] = *product;
+    std::optional<int64_t> minorProduct = llvm::checkedMul(a.minor[p], factor);
+    if (!minorProduct)
+      return std::nullopt;
+    out.minor[p] = *minorProduct;
   }
   for (unsigned q = 0; q < 2; ++q) {
     std::optional<int64_t> product = llvm::checkedMul(a.outer[q], factor);
@@ -154,6 +169,10 @@ std::optional<Form> formOfExpr(AffineExpr expr, ArrayRef<Form> operands, unsigne
       if (!c)
         return std::nullopt;
       out.coefficient[p] = *c;
+      std::optional<int64_t> m = llvm::checkedMul(scaled.minor[p], by);
+      if (!m)
+        return std::nullopt;
+      out.minor[p] = *m;
     }
     for (unsigned q = 0; q < 2; ++q) {
       std::optional<int64_t> c = llvm::checkedMul(scaled.outer[q], by);
@@ -1035,7 +1054,144 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
   llvm::DenseMap<Value, Form> onceForms; // the counter of each loop that runs once
   Block *innermostBody = nullptr;
   constexpr int64_t kOncePoints = int64_t(1) << 20; // the most points a once-loop is checked at
-  for (Operation *op = bandRoot;;) {
+
+  // A record that is not mapped only because an axis has more than one level
+  // (RecordAtNest::splitAxes). What each further level is is read from the nest, and nothing
+  // of it is taken from the record but the levels' axes and bounds, which must be the loops':
+  //
+  //   a loop no operation reads the counter of   repeats the GEMM: every iteration of it
+  //                                              runs the same multiply-accumulates again. It
+  //                                              is emitted around the tiles, outermost. That
+  //                                              moves it out of the loops of I and J around
+  //                                              it, which changes no cell's sum: a cell's
+  //                                              contributions come in the order of the
+  //                                              loops that are not of I or J, which stays.
+  //                                              Inside a loop of K it is refused.
+  //   two loops of one axis, both read           the two digits of one coordinate,
+  //                                              y = (extent of the second) * first + second,
+  //                                              when every index reads them in that
+  //                                              proportion (mergeSplit, below); y then
+  //                                              counts 0 .. product of the extents, each
+  //                                              value once.
+  //
+  // The band is then the three coordinates, in the order I, J, K. Only affine.for loops of
+  // constant bounds and step 1 in a perfect nest; no batch, no carried index, no gather.
+  bool split = false;
+  std::array<int64_t, 3> minorExtent{0, 0, 0}; // per coordinate: the extent of its second loop, or 0
+  SmallVector<int, 6> levelSlot;               // per level: 0..2 first loop of I, J, K; 3..5 second; -1 repeats
+  SmallVector<std::pair<int64_t, int64_t>, 2> repeats; // the bounds of the loops that repeat
+  llvm::DenseMap<Value, Form> minorForms;
+  if (at.splitAxes) {
+    static const char *const axisText[] = {"I", "J", "K"};
+    SmallVector<affine::AffineForOp, 6> chain;
+    for (Operation *op = bandRoot; op;) {
+      auto loop = dyn_cast<affine::AffineForOp>(op);
+      if (!loop || !loop.hasConstantLowerBound() || !loop.hasConstantUpperBound() || loop.getStepAsInt() != 1 ||
+          loop->getNumResults() != 0 || loop.getConstantUpperBound() <= loop.getConstantLowerBound())
+        return refuse("a coordinate of the record has more than one level, and a loop of the nest is no affine.for "
+                      "of constant bounds and step 1 that runs");
+      chain.push_back(loop);
+      Operation *inner = nullptr;
+      unsigned nested = 0, others = 0;
+      for (Operation &child : loop.getBody()->without_terminator()) {
+        if (isa<LoopLikeOpInterface>(child)) {
+          ++nested;
+          inner = &child;
+        } else if (!isa<arith::ConstantOp>(child)) {
+          ++others;
+        }
+      }
+      if (nested > 1 || (nested == 1 && others != 0))
+        return refuse("the nest is no perfect band: a loop's body holds more than the next loop and constants");
+      op = nested == 1 ? inner : nullptr;
+    }
+    innermostBody = chain.back().getBody();
+    const json::Array *recordLevels = gemm.getArray("levels");
+    if (!recordLevels || recordLevels->size() != chain.size())
+      return refuse("the record has " + std::to_string(recordLevels ? recordLevels->size() : 0) +
+                    " levels, and the nest " + std::to_string(chain.size()) + " loops");
+    std::array<SmallVector<unsigned, 2>, 3> read; // per axis: its levels that an operation reads
+    bool repeatsInsideK = false, sawK = false;
+    for (unsigned l = 0; l < chain.size(); ++l) {
+      const json::Object *level = (*recordLevels)[l].getAsObject();
+      std::optional<StringRef> axis = level ? level->getString("axis") : std::nullopt;
+      std::optional<bool> descending = level ? level->getBoolean("descending") : std::nullopt;
+      std::optional<int64_t> lo = level ? level->getInteger("lower") : std::nullopt;
+      std::optional<int64_t> hi = level ? level->getInteger("upper") : std::nullopt;
+      unsigned a = 0;
+      while (axis && a < 3 && *axis != axisText[a])
+        ++a;
+      if (!axis || a == 3 || !descending || *descending || !lo || !hi ||
+          *lo != chain[l].getConstantLowerBound() || *hi != chain[l].getConstantUpperBound())
+        return refuse("level " + std::to_string(l) + " of the record is not loop " + std::to_string(l) +
+                      " of the nest: axis, direction or bounds differ");
+      if (chain[l].getInductionVar().use_empty()) {
+        // No operation reads its counter: it repeats what is inside it.
+        levelSlot.push_back(-1);
+        repeats.push_back({*lo, *hi});
+        repeatsInsideK = repeatsInsideK || sawK;
+        continue;
+      }
+      sawK = sawK || a == 2;
+      levelSlot.push_back(read[a].empty() ? int(a) : int(a) + 3);
+      read[a].push_back(l);
+    }
+    if (repeatsInsideK)
+      return refuse("a loop that repeats the GEMM is inside a loop of K, and moving it out would change the order of "
+                    "each cell's sum");
+    if (at.outputsMayRepeat && repeats.empty())
+      return refuse("the record does not prove that no two logical outputs share a cell of C, and no loop of the "
+                    "nest repeats the GEMM to explain it");
+    if (repeats.size() > 2)
+      return refuse("the nest has " + std::to_string(repeats.size()) +
+                    " loops that repeat the GEMM, and the lowering keeps one or two");
+    for (unsigned a = 0; a < 3; ++a) {
+      if (read[a].empty())
+        return refuse(std::string("the record's axis ") + axisText[a] +
+                      " is on no loop whose counter an index reads: the coordinate has no loop");
+      if (read[a].size() > 2)
+        return refuse(std::string("the record's axis ") + axisText[a] + " is on " + std::to_string(read[a].size()) +
+                      " loops whose counters are read, and a coordinate is counted over one loop or two");
+      affine::AffineForOp first = chain[read[a][0]];
+      BandLoop loop;
+      loop.op = first.getOperation();
+      loop.counter = first.getInductionVar();
+      loop.body = first.getBody();
+      loop.lower = first.getConstantLowerBound();
+      loop.upper = first.getConstantUpperBound();
+      if (read[a].size() == 2) {
+        affine::AffineForOp second = chain[read[a][1]];
+        if (first.getConstantLowerBound() != 0 || second.getConstantLowerBound() != 0)
+          return refuse(std::string("the two loops of ") + axisText[a] + " do not both count from 0");
+        minorExtent[a] = second.getConstantUpperBound();
+        std::optional<int64_t> product = llvm::checkedMul(loop.upper, minorExtent[a]);
+        if (!product)
+          return refuse(std::string("the extent of ") + axisText[a] + " overflows 64-bit arithmetic");
+        loop.upper = *product;
+        minorForms[second.getInductionVar()].minor[a] = 1;
+      }
+      band.push_back(loop);
+    }
+    split = true;
+  }
+  // The two digits of a coordinate read as the coordinate: every form must read the first loop
+  // (extent of the second) times as much as the second. False when one does not.
+  auto mergeSplit = [&](Form &form) -> bool {
+    for (unsigned a = 0; a < 3; ++a) {
+      if (minorExtent[a] == 0) {
+        if (form.minor[a] != 0)
+          return false;
+        continue;
+      }
+      std::optional<int64_t> wanted = llvm::checkedMul(minorExtent[a], form.minor[a]);
+      if (!wanted || form.coefficient[a] != *wanted)
+        return false;
+      form.coefficient[a] = form.minor[a];
+      form.minor[a] = 0;
+    }
+    return true;
+  };
+  for (Operation *op = bandRoot; !split;) {
     BandLoop loop;
     loop.op = op;
     bool once = false;
@@ -1203,6 +1359,8 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
   // constant nor the value handed on by the last iteration leaves 64 bits, so no value of the
   // recurrence wraps.
   llvm::DenseMap<Value, Form> carriedForms = onceForms;
+  for (const auto &entry : minorForms)
+    carriedForms[entry.first] = entry.second;
   for (unsigned b = 0; b < batch.size(); ++b)
     carriedForms[batch[b].counter].outer[b] = 1;
   const unsigned nBatch = batch.size();
@@ -1229,10 +1387,10 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
   // A pointwise record (exp/k-scatter) has no extents: its family has no I, J and K.
   // A batched record has no extents either: its domain is no box of three levels.
   const json::Object *extents =
-      at.pointwise || at.batched ? nullptr : fields.object(gemm, "extents", "gemm");
-  if (!levels || !axes || (!extents && !at.pointwise && !at.batched))
+      at.pointwise || at.batched || split ? nullptr : fields.object(gemm, "extents", "gemm");
+  if (!levels || !axes || (!extents && !at.pointwise && !at.batched && !split))
     return refuse("");
-  if (levels->size() != 3 + nBatch)
+  if (!split && levels->size() != 3 + nBatch)
     return refuse("the record has " + std::to_string(levels->size()) + " levels, and the band 3 loops" +
                   (nBatch ? " inside " + std::to_string(nBatch) + " batch loop(s)" : ""));
   // The record's batch levels are its outermost levels, and the nest's batch loops: axis P,
@@ -1276,6 +1434,15 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       levelOf[l] = l;
       lower[l] = band[l].lower;
       extent[l] = band[l].upper - band[l].lower;
+    }
+  } else if (split) {
+    // The levels were matched with the nest's loops where the band was read: the band is the
+    // three coordinates, in the order I, J, K.
+    for (unsigned a = 0; a < 3; ++a) {
+      levelOf[a] = a;
+      seen[a] = true;
+      lower[a] = band[a].lower;
+      extent[a] = band[a].upper - band[a].lower;
     }
   } else {
   for (unsigned l = 0; l < 3; ++l) {
@@ -1690,10 +1857,20 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       const json::Object *term = value.getAsObject();
       std::optional<int64_t> level = term ? term->getInteger("level") : std::nullopt;
       std::optional<int64_t> coefficient = term ? term->getInteger("coefficient") : std::nullopt;
-      if (!level || !coefficient || *level < 0 || *level >= 3 + (int64_t)nBatch)
+      if (!level || !coefficient || *level < 0 ||
+          *level >= (split ? (int64_t)levelSlot.size() : 3 + (int64_t)nBatch))
         return failure();
-      // A batch level is the counter of its batch loop; the others are the band's.
-      int64_t &into = *level < (int64_t)nBatch ? form.outer[*level] : form.coefficient[*level - nBatch];
+      if (split && levelSlot[*level] < 0) {
+        // A loop that repeats the GEMM: no form of the record may read it either.
+        if (*coefficient != 0)
+          return failure();
+        continue;
+      }
+      // A batch level is the counter of its batch loop; the others are the band's, or with a
+      // coordinate over two loops its first or its second.
+      int64_t &into = split ? (levelSlot[*level] < 3 ? form.coefficient[levelSlot[*level]]
+                                                      : form.minor[levelSlot[*level] - 3])
+                            : *level < (int64_t)nBatch ? form.outer[*level] : form.coefficient[*level - nBatch];
       std::optional<int64_t> sum = llvm::checkedAdd(into, *coefficient);
       if (!sum)
         return failure();
@@ -1707,6 +1884,8 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
         return failure();
       form.constant = *sum;
     }
+    if (split && !mergeSplit(form))
+      return failure();
     return success();
   };
   auto proved = [&](unsigned x) {
@@ -1717,6 +1896,9 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
   // ---------------------------------------------------------------------------------
   // Formulas: the record's closed forms, checked against the nest's index arithmetic.
   // ---------------------------------------------------------------------------------
+  if (split && !gatherValues.empty())
+    return refuse("a coordinate of the record has more than one level and an operand is gathered, which the "
+                  "lowering does not combine");
   if (at.batched && !gatherValues.empty())
     return refuse("the record's GEMM is batched and an operand is gathered, which the lowering does not combine");
   if (!at.viewsUnmapped) {
@@ -1726,7 +1908,7 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       if (a.map) {
         for (AffineExpr expr : a.map.getResults()) {
           std::optional<Form> form = forms.ofExpr(expr, a.map.getNumDims(), a.operands);
-          if (!form)
+          if (!form || (split && !mergeSplit(*form)))
             return false;
           result.push_back(*form);
         }
@@ -1734,7 +1916,7 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       }
       for (Value operand : a.operands) {
         std::optional<Form> form = forms.of(operand);
-        if (!form)
+        if (!form || (split && !mergeSplit(*form)))
           return false;
         result.push_back(*form);
       }
@@ -2072,6 +2254,12 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
     }
     for (const BatchLoop &loop : batch)
       out.batchLoops.push_back({loop.lower, loop.upper});
+    // The loops that repeat the GEMM are emitted like batch loops that no operand reads.
+    for (const auto &[low, high] : repeats) {
+      out.batchLoops.push_back({low, high});
+      out.batchTrips *= high - low;
+      out.repeated = true;
+    }
     if (nBatch) {
       int64_t trips = 1;
       for (const BatchLoop &loop : batch)
@@ -2082,6 +2270,11 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
     for (unsigned a = 0; a < 3; ++a)
       if (reversed[a])
         out.summary += std::string("; ") + kAxisName[a] + " counted downward";
+    for (unsigned a = 0; a < 3; ++a)
+      if (minorExtent[a] != 0)
+        out.summary += std::string("; ") + kAxisName[a] + " counted over two loops";
+    if (!repeats.empty())
+      out.summary += "; " + std::to_string(repeats.size()) + " loop(s) that repeat the GEMM kept around the tiles";
     if (!out.gatherTables.empty())
       out.summary += "; A or B packed by the record's gather before the tiles";
     return out;

@@ -151,12 +151,24 @@ struct RecordAtNest {
   // level each and Theorem 13 holds at SYMBOLIC with logical tier SYMBOLIC, as for a box; the
   // lowering then keeps the batch loops and lowers the GEMM of each of their iterations.
   bool batched = false;
+  // With unmappedViews: the record is VERIFIED_NOT_MAPPED and its every refusal says only that
+  // an axis of I, J or K has more than one level (isSplitAxisRefusal), or, with such a
+  // refusal, that two logical outputs may share a cell of C (`outputsMayRepeat`). Theorem 13
+  // holds at SYMBOLIC with logical tier SYMBOLIC. The lowering then reads from the nest
+  // itself what each further level is: the second digit of a coordinate counted over two
+  // loops, or a loop that repeats the GEMM.
+  bool splitAxes = false;
+  bool outputsMayRepeat = false;
 };
 
 /// Whether a refusal of a record says only that the family has a batch coordinate (axis P),
 /// or that a dimension of a view reads a level of it. A record that is VERIFIED_NOT_MAPPED
 /// for such refusals alone is the one the lowering of a batched GEMM reads (`batched`).
 bool isBatchRefusal(StringRef text);
+
+/// Whether a refusal of a record says only that an axis of I, J or K has two or more levels:
+/// "axis X has N levels, and a box has one".
+bool isSplitAxisRefusal(StringRef text);
 
 /// The record of the nest whose outermost loop is `anchor`, and the checks of the record by
 /// itself: `anchor` is an outermost loop of its function as the pass received it, with a
