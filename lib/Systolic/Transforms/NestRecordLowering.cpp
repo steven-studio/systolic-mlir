@@ -1088,10 +1088,25 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
   //                                              when every index reads them in that
   //                                              proportion (mergeSplit, below); y then
   //                                              counts 0 .. product of the extents, each
-  //                                              value once.
+  //                                              value once. A digit after the first may
+  //                                              start anywhere and, with a record whose
+  //                                              levels have strides, step by more than one:
+  //                                              its ordinal is (counter - lower) / step.
+  //   a loop that steps by more than one whose   the tile loop of a tiling (RecordAtNest::
+  //   counter only the bounds of one window      stepped): for ii = 0; ii < 10; ii += 4, then
+  //   read                                       for i = ii; i < min(ii + 4, 10). The window's
+  //                                              bounds and the record's (level_bounds, over
+  //                                              the tile's level) must give the same window
+  //                                              at every tile, and the nest's are evaluated
+  //                                              at every tile: each window nonempty, each
+  //                                              beginning where the one before ends. They then
+  //                                              cover one range in increasing order, each
+  //                                              value once, and the window's counter is the
+  //                                              coordinate over that range; a value left out
+  //                                              or in two tiles is refused.
   //
-  // The band is then the three coordinates, in the order I, J, K. Only affine.for loops of
-  // constant bounds and step 1 in a perfect nest; no batch, no carried index, no gather.
+  // The band is then the three coordinates, in the order I, J, K. Only affine.for loops in a
+  // perfect nest, of constant bounds or a tile's window; no batch, no carried index, no gather.
   bool split = false;
   // Per coordinate: the extents of its digits after the first (empty: one loop).
   std::array<SmallVector<int64_t, 3>, 3> digitExtent;
@@ -1104,18 +1119,67 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
     int64_t times = 1;
   };
   SmallVector<SmallVector<LevelPart, 2>, 8> levelParts;
+  // Per level of the record: what its value adds to its parts, a digit's lower bound (its
+  // counter is lower + step * ordinal; `times` is then the step).
+  SmallVector<int64_t, 8> levelPlus;
+  // Per coordinate whose loop is a tile's window: the tile loop's position (-1: none), its
+  // tiles, its step, and the range [start, end) the windows cover.
+  struct Tiling {
+    int tile = -1;
+    int64_t tiles = 0, step = 0, start = 0, end = 0;
+  };
+  std::array<Tiling, 3> tiling;
   SmallVector<std::pair<int64_t, int64_t>, 2> repeats; // the bounds of the loops that repeat
   llvm::DenseMap<Value, Form> minorForms;
   if (at.splitAxes) {
     static const char *const axisText[] = {"I", "J", "K"};
+    // What each loop of the nest is, read from the loop before the record is: of constant
+    // bounds and step 1; with a record whose levels have strides (RecordAtNest::stepped), of
+    // constant bounds and a larger step (a digit that steps, or the tile loop of a tiling), or
+    // a tile's window: step 1, and bounds whose every operand is the counter of one loop around
+    // it that steps by more than one (for i = ii; i < min(ii + 4, 10)).
+    enum class Shape { Plain, Strided, Window };
     SmallVector<affine::AffineForOp, 6> chain;
+    SmallVector<Shape, 6> shape;
+    SmallVector<int, 6> tileOf; // per loop: for a window, the position of its tile loop; else -1
     for (Operation *op = bandRoot; op;) {
       auto loop = dyn_cast<affine::AffineForOp>(op);
-      if (!loop || !loop.hasConstantLowerBound() || !loop.hasConstantUpperBound() || loop.getStepAsInt() != 1 ||
-          loop->getNumResults() != 0 || loop.getConstantUpperBound() <= loop.getConstantLowerBound())
-        return refuse("a coordinate of the record has more than one level, and a loop of the nest is no affine.for "
-                      "of constant bounds and step 1 that runs");
+      std::optional<Shape> kind;
+      int tile = -1;
+      if (loop && loop->getNumResults() == 0) {
+        const int64_t step = loop.getStepAsInt();
+        if (loop.hasConstantLowerBound() && loop.hasConstantUpperBound()) {
+          if (loop.getConstantUpperBound() > loop.getConstantLowerBound() && (step == 1 || at.stepped))
+            kind = step == 1 ? Shape::Plain : Shape::Strided;
+        } else if (at.stepped && step == 1) {
+          bool one = true;
+          auto readsTile = [&](OperandRange operands) {
+            for (Value v : operands) {
+              int found = -1;
+              for (unsigned q = 0; q < chain.size(); ++q)
+                if (chain[q].getInductionVar() == v)
+                  found = int(q);
+              if (found < 0 || shape[found] != Shape::Strided || (tile >= 0 && found != tile))
+                one = false;
+              else
+                tile = found;
+            }
+          };
+          readsTile(loop.getLowerBoundOperands());
+          readsTile(loop.getUpperBoundOperands());
+          if (one && tile >= 0)
+            kind = Shape::Window;
+        }
+      }
+      if (!kind)
+        return refuse(at.stepped ? "a coordinate of the record has more than one level, and a loop of the nest is no "
+                                   "affine.for of constant bounds that runs, nor a tile's window (step 1, bounds "
+                                   "that read the counter of one loop around it that steps by more than one)"
+                                 : "a coordinate of the record has more than one level, and a loop of the nest is no "
+                                   "affine.for of constant bounds and step 1 that runs");
       chain.push_back(loop);
+      shape.push_back(*kind);
+      tileOf.push_back(*kind == Shape::Window ? tile : -1);
       Operation *inner = nullptr;
       unsigned nested = 0, others = 0;
       for (Operation &child : loop.getBody()->without_terminator()) {
@@ -1131,6 +1195,50 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       op = nested == 1 ? inner : nullptr;
     }
     innermostBody = chain.back().getBody();
+    // The values a loop of constant bounds takes, as many as it runs: ceil((upper - lower) / step).
+    auto tripsOf = [](int64_t low, int64_t high, int64_t step) -> std::optional<int64_t> {
+      std::optional<int64_t> span = llvm::checkedSub(high, low);
+      std::optional<int64_t> rounded = span ? llvm::checkedAdd(*span, step - 1) : std::nullopt;
+      if (!rounded || step < 1 || *span <= 0)
+        return std::nullopt;
+      return *rounded / step;
+    };
+    // A loop that steps by more than one is the tile loop of the one window whose bounds read
+    // its counter, when nothing else reads it; with no window, a digit (or a loop that repeats).
+    SmallVector<int, 6> tileWindow(chain.size(), -1); // per tile loop: the position of its window
+    for (unsigned w = 0; w < chain.size(); ++w) {
+      if (shape[w] != Shape::Window)
+        continue;
+      const unsigned q = tileOf[w];
+      if (tileWindow[q] >= 0)
+        return refuse("loop " + std::to_string(q) + " of the nest bounds the windows of loops " +
+                      std::to_string(tileWindow[q]) + " and " + std::to_string(w) +
+                      ", and a tile loop bounds the window of one loop");
+      tileWindow[q] = int(w);
+    }
+    for (unsigned q = 0; q < chain.size(); ++q)
+      if (tileWindow[q] >= 0)
+        for (OpOperand &use : chain[q].getInductionVar().getUses())
+          if (use.getOwner() != chain[tileWindow[q]].getOperation())
+            return refuse("the counter of loop " + std::to_string(q) + " of the nest bounds the window of loop " +
+                          std::to_string(tileWindow[q]) + " and is read elsewhere too");
+    // A window's bounds as forms of its tile loop's counter (every operand is that counter):
+    // the greatest of the lower bound map's results and the least of the upper's.
+    auto overTile = [&](AffineMap map, OperandRange operands) -> std::optional<SmallVector<Form, 2>> {
+      SmallVector<Form, 4> counters(operands.size());
+      for (Form &counter : counters)
+        counter.coefficient[0] = 1;
+      SmallVector<Form, 2> results;
+      for (AffineExpr expr : map.getResults()) {
+        std::optional<Form> form = formOfExpr(expr, counters, map.getNumDims());
+        if (!form)
+          return std::nullopt;
+        results.push_back(*form);
+      }
+      if (results.empty())
+        return std::nullopt;
+      return results;
+    };
     const json::Array *recordLevels = gemm.getArray("levels");
     if (!recordLevels || recordLevels->size() != chain.size())
       return refuse("the record has " + std::to_string(recordLevels ? recordLevels->size() : 0) +
@@ -1164,8 +1272,60 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       }
       return std::nullopt;
     };
+    // The bounds the record gives the window of a tile, level l, from its level_bounds: per
+    // side, (constant, coefficient of the tile's level q) of each form, the greatest of them
+    // below ({"max": [...]}, or one form) and the least above ({"min": [...]}, or one form).
+    // Nothing when they are missing or a form reads a level other than q.
+    using SideForms = SmallVector<std::pair<int64_t, int64_t>, 2>;
+    auto tileBoundsOf = [&](unsigned l, unsigned q) -> std::optional<std::array<SideForms, 2>> {
+      if (!recordExtents)
+        return std::nullopt;
+      for (const json::Value &value : *recordExtents) {
+        const json::Object *extent = value.getAsObject();
+        if (!extent || extent->getInteger("level") != std::optional<int64_t>(l))
+          continue;
+        const json::Object *bounds = extent->getObject("level_bounds");
+        if (!bounds)
+          return std::nullopt;
+        std::array<SideForms, 2> out;
+        for (unsigned s = 0; s < 2; ++s) {
+          const json::Object *side = bounds->getObject(s == 0 ? "lower" : "upper");
+          if (!side)
+            return std::nullopt;
+          SmallVector<const json::Object *, 2> forms;
+          if (const json::Array *list = side->getArray(s == 0 ? "max" : "min")) {
+            for (const json::Value &one : *list)
+              forms.push_back(one.getAsObject());
+          } else {
+            forms.push_back(side);
+          }
+          for (const json::Object *form : forms) {
+            std::optional<int64_t> constant = form ? form->getInteger("constant") : std::nullopt;
+            const json::Array *terms = form ? form->getArray("levels") : nullptr;
+            if (!constant || !terms)
+              return std::nullopt;
+            int64_t coefficient = 0;
+            for (const json::Value &one : *terms) {
+              const json::Object *term = one.getAsObject();
+              std::optional<int64_t> outer = term ? term->getInteger("level") : std::nullopt;
+              std::optional<int64_t> by = term ? term->getInteger("coefficient") : std::nullopt;
+              std::optional<int64_t> sum = by ? llvm::checkedAdd(coefficient, *by) : std::nullopt;
+              if (!outer || *outer != int64_t(q) || !sum)
+                return std::nullopt;
+              coefficient = *sum;
+            }
+            out[s].push_back({*constant, coefficient});
+          }
+          if (out[s].empty())
+            return std::nullopt;
+        }
+        return out;
+      }
+      return std::nullopt;
+    };
     std::array<SmallVector<unsigned, 4>, 3> read; // per axis: its loops that an operation reads
-    SmallVector<int, 8> axisOf;                    // per level: its axis, or -1 for a loop that repeats
+    SmallVector<int, 8> axisOf;                    // per level: its axis; -1 repeats the GEMM; -2 a tile loop
+    SmallVector<int, 8> levelAxis(chain.size(), -1); // per level: the record's axis
     SmallVector<std::optional<std::array<int64_t, 3>>, 8> window(chain.size());
     bool repeatsInsideK = false, sawK = false;
     for (unsigned l = 0; l < chain.size(); ++l) {
@@ -1174,37 +1334,166 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       std::optional<bool> descending = level ? level->getBoolean("descending") : std::nullopt;
       std::optional<int64_t> lo = level ? level->getInteger("lower") : std::nullopt;
       std::optional<int64_t> hi = level ? level->getInteger("upper") : std::nullopt;
+      const int64_t stride = level ? level->getInteger("stride").value_or(1) : 1;
       unsigned a = 0;
       while (axis && a < 3 && *axis != axisText[a])
         ++a;
-      const int64_t loopLow = chain[l].getConstantLowerBound(), loopHigh = chain[l].getConstantUpperBound();
+      const int64_t step = chain[l].getStepAsInt();
+      // The level's stride is the loop's step.
+      if (axis && a < 3 && stride != step)
+        return refuse("level " + std::to_string(l) + " of the record has the stride " + std::to_string(stride) +
+                      ", and loop " + std::to_string(l) + " of the nest steps by " + std::to_string(step));
       bool same = axis && a < 3 && descending && !*descending;
-      if (same && lo && hi) {
-        same = *lo == loopLow && *hi == loopHigh;
-      } else if (same) {
-        // No constant bounds: the level's value is a coordinate over an outer loop and this
-        // one, in a window as wide as this loop runs, which starts at that width times the
-        // outer level. Anything else is no level of this nest.
-        window[l] = windowOf(l);
-        same = window[l] && loopLow == 0 && (*window[l])[2] == loopHigh && (*window[l])[1] == loopHigh &&
-               (*window[l])[0] >= 0 && (*window[l])[0] < (int64_t)l;
+      if (shape[l] == Shape::Plain) {
+        const int64_t loopLow = chain[l].getConstantLowerBound(), loopHigh = chain[l].getConstantUpperBound();
+        if (same && lo && hi) {
+          same = *lo == loopLow && *hi == loopHigh;
+        } else if (same) {
+          // No constant bounds: the level's value is a coordinate over an outer loop and this
+          // one, in a window as wide as this loop runs, which starts at that width times the
+          // outer level. Anything else is no level of this nest.
+          window[l] = windowOf(l);
+          same = window[l] && loopLow == 0 && (*window[l])[2] == loopHigh && (*window[l])[1] == loopHigh &&
+                 (*window[l])[0] >= 0 && (*window[l])[0] < (int64_t)l;
+        }
+      } else if (shape[l] == Shape::Strided) {
+        // The level and the loop take the same values: the same first one, as many, by the
+        // same stride.
+        const int64_t loopLow = chain[l].getConstantLowerBound(), loopHigh = chain[l].getConstantUpperBound();
+        std::optional<int64_t> levelValues = lo && hi ? tripsOf(*lo, *hi, stride) : std::nullopt;
+        same = same && lo && *lo == loopLow && levelValues && levelValues == tripsOf(loopLow, loopHigh, step);
+      } else {
+        // A tile's window: the record's bounds over the tile's level and the loop's over the tile
+        // loop's counter give the same window at every value the tile loop takes. (Forms may
+        // differ where the tiles never go: min(ii + 4, 12) is ii + 4 at 0, 4 and 8.)
+        same = same && !(lo && hi);
+        std::optional<std::array<SideForms, 2>> theirs = same ? tileBoundsOf(l, tileOf[l]) : std::nullopt;
+        std::optional<SmallVector<Form, 2>> lows = overTile(chain[l].getLowerBoundMap(), chain[l].getLowerBoundOperands());
+        std::optional<SmallVector<Form, 2>> highs =
+            overTile(chain[l].getUpperBoundMap(), chain[l].getUpperBoundOperands());
+        affine::AffineForOp tileLoop = chain[tileOf[l]];
+        const int64_t tileLow = tileLoop.getConstantLowerBound(), tileStep = tileLoop.getStepAsInt();
+        std::optional<int64_t> tiles = tripsOf(tileLow, tileLoop.getConstantUpperBound(), tileStep);
+        same = same && theirs && lows && highs && tiles && *tiles <= kOncePoints;
+        // The greatest (s = 0) or the least (s = 1) of a side's forms at the tile value v.
+        auto recordAt = [&](unsigned s, int64_t v) -> std::optional<int64_t> {
+          std::optional<int64_t> out;
+          for (const auto &[constant, coefficient] : (*theirs)[s]) {
+            std::optional<int64_t> term = llvm::checkedMul(coefficient, v);
+            std::optional<int64_t> value = term ? llvm::checkedAdd(constant, *term) : std::nullopt;
+            if (!value)
+              return std::nullopt;
+            out = !out ? *value : s == 0 ? std::max(*out, *value) : std::min(*out, *value);
+          }
+          return out;
+        };
+        auto nestAt = [&](unsigned s, int64_t v) -> std::optional<int64_t> {
+          std::optional<int64_t> out;
+          for (const Form &form : s == 0 ? *lows : *highs) {
+            std::optional<int64_t> value = formAt(form, {v});
+            if (!value)
+              return std::nullopt;
+            out = !out ? *value : s == 0 ? std::max(*out, *value) : std::min(*out, *value);
+          }
+          return out;
+        };
+        for (int64_t n = 0; same && n < *tiles; ++n) {
+          std::optional<int64_t> offset = llvm::checkedMul(n, tileStep);
+          std::optional<int64_t> v = offset ? llvm::checkedAdd(tileLow, *offset) : std::nullopt;
+          for (unsigned s = 0; s < 2 && same; ++s) {
+            std::optional<int64_t> record = v ? recordAt(s, *v) : std::nullopt;
+            std::optional<int64_t> nest = v ? nestAt(s, *v) : std::nullopt;
+            same = record && nest && *record == *nest;
+          }
+        }
       }
       if (!same)
         return refuse("level " + std::to_string(l) + " of the record is not loop " + std::to_string(l) +
                       " of the nest: axis, direction or bounds differ");
+      levelAxis[l] = int(a);
+      if (shape[l] == Shape::Strided && tileWindow[l] >= 0) {
+        // A tile loop: no operation reads its counter, which only bounds its window; the
+        // windows of its tiles are the coordinate (below). A tile loop of K is a loop of K: a
+        // loop that repeats the GEMM inside it is refused, as inside any loop of K.
+        sawK = sawK || a == 2;
+        axisOf.push_back(-2);
+        continue;
+      }
       if (chain[l].getInductionVar().use_empty()) {
         // No operation reads its counter: it repeats what is inside it.
         if (window[l])
           return refuse("level " + std::to_string(l) + " of the record moves with an outer level, and no operation "
                         "reads loop " + std::to_string(l) + " of the nest");
+        if (shape[l] != Shape::Plain)
+          return refuse("loop " + std::to_string(l) + " of the nest repeats the GEMM and steps by more than one");
         axisOf.push_back(-1);
-        repeats.push_back({loopLow, loopHigh});
+        repeats.push_back({chain[l].getConstantLowerBound(), chain[l].getConstantUpperBound()});
         repeatsInsideK = repeatsInsideK || sawK;
         continue;
       }
       sawK = sawK || a == 2;
       axisOf.push_back(a);
       read[a].push_back(l);
+    }
+    // The windows of a tiling, one per iteration of its tile loop, evaluated from the nest at
+    // every tile: each nonempty and each beginning where the one before ends. They then cover
+    // one range, in increasing order, each value once, which is the coordinate's range: the
+    // tile loop is no loop of the band, and its window's counter is the coordinate. Anything
+    // else (a value left out, a value in two tiles, an empty tile) is refused.
+    for (unsigned w = 0; w < chain.size(); ++w) {
+      if (shape[w] != Shape::Window)
+        continue;
+      const unsigned q = tileOf[w];
+      if (levelAxis[q] != levelAxis[w])
+        return refuse("level " + std::to_string(q) + " of the record, the tile loop of the window of loop " +
+                      std::to_string(w) + ", is of another axis than the window's level");
+      affine::AffineForOp tileLoop = chain[q], windowLoop = chain[w];
+      const int64_t tileLow = tileLoop.getConstantLowerBound(), tileStep = tileLoop.getStepAsInt();
+      std::optional<int64_t> tiles = tripsOf(tileLow, tileLoop.getConstantUpperBound(), tileStep);
+      if (!tiles || *tiles > kOncePoints)
+        return refuse("tile loop " + std::to_string(q) + " of the nest runs more times than its windows are checked");
+      std::optional<SmallVector<Form, 2>> lows = overTile(windowLoop.getLowerBoundMap(), windowLoop.getLowerBoundOperands());
+      std::optional<SmallVector<Form, 2>> highs =
+          overTile(windowLoop.getUpperBoundMap(), windowLoop.getUpperBoundOperands());
+      if (!lows || !highs)
+        return refuse("the bounds of loop " + std::to_string(w) + " of the nest are no affine forms of its tile loop's "
+                      "counter");
+      const std::string where = "the windows of loop " + std::to_string(w) + " of the nest";
+      int64_t start = 0, end = 0;
+      for (int64_t n = 0; n < *tiles; ++n) {
+        std::optional<int64_t> offset = llvm::checkedMul(n, tileStep);
+        std::optional<int64_t> tileValue = offset ? llvm::checkedAdd(tileLow, *offset) : std::nullopt;
+        std::optional<int64_t> low, high;
+        bool known = tileValue.has_value();
+        for (const Form &form : *lows) {
+          std::optional<int64_t> value = known ? formAt(form, {*tileValue}) : std::nullopt;
+          known = known && value;
+          if (known)
+            low = low ? std::max(*low, *value) : *value;
+        }
+        for (const Form &form : *highs) {
+          std::optional<int64_t> value = known ? formAt(form, {*tileValue}) : std::nullopt;
+          known = known && value;
+          if (known)
+            high = high ? std::min(*high, *value) : *value;
+        }
+        if (!known || !low || !high)
+          return refuse(where + " overflow 64-bit arithmetic");
+        const std::string atTile = " at the tile " + std::to_string(*tileValue) + " of loop " + std::to_string(q);
+        if (*low >= *high)
+          return refuse(where + " are not all one range: the window" + atTile + " is empty, [" + std::to_string(*low) +
+                        ", " + std::to_string(*high) + ")");
+        if (n > 0 && *low > end)
+          return refuse(where + " leave values out: the window" + atTile + " begins at " + std::to_string(*low) +
+                        ", and the one before ends at " + std::to_string(end));
+        if (n > 0 && *low < end)
+          return refuse(where + " overlap: the window" + atTile + " begins at " + std::to_string(*low) +
+                        ", and the one before ends at " + std::to_string(end));
+        if (n == 0)
+          start = *low;
+        end = *high;
+      }
+      tiling[levelAxis[w]] = {int(q), *tiles, tileStep, start, end};
     }
     if (repeatsInsideK)
       return refuse("a loop that repeats the GEMM is inside a loop of K, and moving it out would change the order of "
@@ -1217,7 +1506,12 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
                     " loops that repeat the GEMM, and the lowering keeps one or two");
     // The digit of each loop that is read: its place among its axis's loops, in the nest's
     // order (the first is the most significant, which mergeSplit then checks of every index).
+    // A digit after the first counts its ordinal (counter - lower) / step: its counter is
+    // lower + step * ordinal, which is the form the indices and the record's views are read
+    // with. The first loop of a coordinate over several loops counts from 0 by 1.
     SmallVector<unsigned, 8> digitOf(chain.size(), 0);
+    SmallVector<int64_t, 8> levelTimes(chain.size(), 1);
+    levelPlus.assign(chain.size(), 0);
     for (unsigned a = 0; a < 3; ++a) {
       if (read[a].empty())
         return refuse(std::string("the record's axis ") + axisText[a] +
@@ -1225,24 +1519,56 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       if (read[a].size() > 4)
         return refuse(std::string("the record's axis ") + axisText[a] + " is on " + std::to_string(read[a].size()) +
                       " loops whose counters are read, and a coordinate is counted over four loops at most");
-      affine::AffineForOp first = chain[read[a][0]];
+      const unsigned head = read[a][0];
+      affine::AffineForOp first = chain[head];
       BandLoop loop;
       loop.op = first.getOperation();
       loop.counter = first.getInductionVar();
       loop.body = first.getBody();
+      if (shape[head] == Shape::Window) {
+        // A tiling: the coordinate is the window's counter, over the range the windows cover.
+        if (read[a].size() != 1)
+          return refuse(std::string("the coordinate ") + axisText[a] +
+                        " is a tile's window and further loops, and the lowering takes a tile's window alone");
+        loop.lower = tiling[a].start;
+        loop.upper = tiling[a].end;
+        band.push_back(loop);
+        continue;
+      }
       loop.lower = first.getConstantLowerBound();
       loop.upper = first.getConstantUpperBound();
+      if (shape[head] == Shape::Strided) {
+        // A coordinate on one loop that steps: as the band's loops that step (lower + step * y).
+        std::optional<int64_t> trips = tripsOf(loop.lower, loop.upper, first.getStepAsInt());
+        std::optional<int64_t> top = trips ? llvm::checkedAdd(loop.lower, *trips) : std::nullopt;
+        if (read[a].size() != 1 || !top)
+          return refuse(std::string("the first loop of ") + axisText[a] +
+                        " steps by more than one, and a coordinate over several loops is counted from a first loop "
+                        "of step 1");
+        loop.step = first.getStepAsInt();
+        loop.upper = *top;
+      }
       for (unsigned t = 1; t < read[a].size(); ++t) {
-        affine::AffineForOp digit = chain[read[a][t]];
-        if (first.getConstantLowerBound() != 0 || digit.getConstantLowerBound() != 0)
-          return refuse(std::string("the loops of ") + axisText[a] + " do not all count from 0");
-        digitExtent[a].push_back(digit.getConstantUpperBound());
-        std::optional<int64_t> product = llvm::checkedMul(loop.upper, digit.getConstantUpperBound());
+        const unsigned d = read[a][t];
+        affine::AffineForOp digit = chain[d];
+        if (first.getConstantLowerBound() != 0)
+          return refuse(std::string("the first loop of ") + axisText[a] + " does not count from 0");
+        if (shape[d] == Shape::Window)
+          return refuse(std::string("a tile's window is a further loop of ") + axisText[a] +
+                        ", and the lowering takes a tile's window alone");
+        const int64_t digitLow = digit.getConstantLowerBound(), digitStep = digit.getStepAsInt();
+        std::optional<int64_t> extentOfDigit = tripsOf(digitLow, digit.getConstantUpperBound(), digitStep);
+        std::optional<int64_t> product = extentOfDigit ? llvm::checkedMul(loop.upper, *extentOfDigit) : std::nullopt;
         if (!product)
           return refuse(std::string("the extent of ") + axisText[a] + " overflows 64-bit arithmetic");
+        digitExtent[a].push_back(*extentOfDigit);
         loop.upper = *product;
-        digitOf[read[a][t]] = t;
-        minorForms[digit.getInductionVar()].minor[a][t - 1] = 1;
+        digitOf[d] = t;
+        Form &counter = minorForms[digit.getInductionVar()];
+        counter.minor[a][t - 1] = digitStep;
+        counter.constant = digitLow;
+        levelTimes[d] = digitStep;
+        levelPlus[d] = digitLow;
       }
       band.push_back(loop);
     }
@@ -1252,12 +1578,12 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       if (axisOf[l] >= 0) {
         if (window[l]) {
           const unsigned q = (*window[l])[0];
-          if (axisOf[q] != axisOf[l] || window[q])
+          if (axisOf[q] != axisOf[l] || window[q] || levelTimes[q] != 1 || levelPlus[q] != 0)
             return refuse("level " + std::to_string(l) + " of the record moves with level " + std::to_string(q) +
                           ", which is no plain loop of the same coordinate");
           parts.push_back({unsigned(axisOf[l]), digitOf[q], (*window[l])[1]});
         }
-        parts.push_back({unsigned(axisOf[l]), digitOf[l], 1});
+        parts.push_back({unsigned(axisOf[l]), digitOf[l], levelTimes[l]});
       }
       levelParts.push_back(std::move(parts));
     }
@@ -1998,6 +2324,14 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
             return failure();
           digit = *sum;
         }
+        // A digit that counts from its lower bound: the level is lower + step * its ordinal.
+        if (levelPlus[*level] != 0) {
+          std::optional<int64_t> term = llvm::checkedMul(*coefficient, levelPlus[*level]);
+          std::optional<int64_t> sum = term ? llvm::checkedAdd(form.constant, *term) : std::nullopt;
+          if (!sum)
+            return failure();
+          form.constant = *sum;
+        }
         continue;
       }
       // A batch level is the counter of its batch loop; the others are the band's.
@@ -2412,6 +2746,12 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       if (band[levelOf[a]].step != 1)
         out.summary += std::string("; the loop of ") + kAxisName[a] + " steps by " +
                        std::to_string(band[levelOf[a]].step);
+    for (unsigned a = 0; a < 3; ++a)
+      if (tiling[a].tile >= 0)
+        out.summary += std::string("; ") + kAxisName[a] + " tiled: " + std::to_string(tiling[a].tiles) +
+                       " tile(s) of loop " + std::to_string(tiling[a].tile) + " by " + std::to_string(tiling[a].step) +
+                       ", whose windows cover " + std::to_string(tiling[a].start) + " to " +
+                       std::to_string(tiling[a].end) + " once";
     for (unsigned a = 0; a < 3; ++a)
       if (!digitExtent[a].empty())
         out.summary += std::string("; ") + kAxisName[a] + " counted over " +

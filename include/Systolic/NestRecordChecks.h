@@ -157,7 +157,10 @@ struct RecordAtNest {
   // level has no constant extent (its bounds move with an outer level). Theorem 13
   // holds at SYMBOLIC with logical tier SYMBOLIC. The lowering then reads from the nest
   // itself what each further level is: the second digit of a coordinate counted over two
-  // loops, or a loop that repeats the GEMM.
+  // loops, or a loop that repeats the GEMM. With a level whose stride is above 1, a refusal may
+  // say that the domain has a guard as well (then `stepped` too): a tiling, whose tile loop
+  // steps by the tile and whose windows (min(ii + 4, 10)) the lowering reads from the nest and
+  // takes only when they partition the coordinate's range, or a digit that steps.
   bool splitAxes = false;
   bool outputsMayRepeat = false;
   // With unmappedViews: the record is VERIFIED_NOT_MAPPED, a level of it has a stride above 1
@@ -165,7 +168,7 @@ struct RecordAtNest {
   // only that the domain has a guard, or is a batch refusal (then `batched` as well). The
   // guard's text is not read. The lowering reads each loop's step from the nest, which is
   // where the iterations are, and takes the record only when every level's stride is its
-  // loop's step.
+  // loop's step. Also set with `splitAxes` when the guard is one of its refusals.
   bool stepped = false;
 };
 

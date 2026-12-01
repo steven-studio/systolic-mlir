@@ -414,9 +414,27 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
       batched = batched && list && list->size() == 1;
     }
   }
+  // Whether a level of the record has a stride above 1 (the stride the verified coordinate
+  // order gives it): what a guard on the domain may stand for, unread.
+  auto stridedLevels = [&]() {
+    const json::Object *g = record->getObject("gemm");
+    const json::Array *recordLevels = g ? g->getArray("levels") : nullptr;
+    bool strided = false;
+    if (recordLevels)
+      for (const json::Value &value : *recordLevels) {
+        const json::Object *level = value.getAsObject();
+        std::optional<int64_t> stride = level ? level->getInteger("stride") : std::nullopt;
+        strided = strided || (stride && *stride > 1);
+      }
+    return strided;
+  };
   // A coordinate over more than one level, or a loop that repeats the GEMM: not mapped only
-  // because an axis has more than one level. The views keep their closed forms.
-  bool splitAxes = false, outputsMayRepeat = false;
+  // because an axis has more than one level. The views keep their closed forms. With a level
+  // whose stride is above 1, the domain may have a guard as well: a tiling (the tile loop
+  // steps by the tile, and each tile's window, min(ii + 4, 10), moves with it), or a digit
+  // that steps by more than one. Its text is not read; the lowering reads each loop's step
+  // and each window from the nest (`stepped`).
+  bool splitAxes = false, outputsMayRepeat = false, splitGuard = false;
   if (unmappedViews && !viewsUnmapped && !batched && *status == "VERIFIED_NOT_MAPPED" && !refusals->empty()) {
     bool only = true, any = false;
     for (const json::Value &value : *refusals) {
@@ -430,12 +448,14 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
         ; // A level whose value is a coordinate over several loops: its window moves with an
           // outer level. The lowering reads the window from the record's level_bounds and
           // refuses a level it cannot read as such.
+      else if (text && text->starts_with("the domain has a guard, so it is no box"))
+        splitGuard = true;
       else
         only = false;
     }
-    splitAxes = only && any;
+    splitAxes = only && any && (!splitGuard || stridedLevels());
     if (!splitAxes)
-      outputsMayRepeat = false;
+      outputsMayRepeat = splitGuard = false;
   }
   // A loop that steps by more than one: a guard on the domain, and a stride in a level.
   bool stepped = false;
@@ -453,14 +473,7 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
     }
     const json::Object *g = record->getObject("gemm");
     const json::Object *ax = g ? g->getObject("axes") : nullptr;
-    const json::Array *recordLevels = g ? g->getArray("levels") : nullptr;
-    bool strided = false;
-    if (recordLevels)
-      for (const json::Value &value : *recordLevels) {
-        const json::Object *level = value.getAsObject();
-        std::optional<int64_t> stride = level ? level->getInteger("stride") : std::nullopt;
-        strided = strided || (stride && *stride > 1);
-      }
+    const bool strided = stridedLevels();
     bool shape = ax != nullptr;
     for (const char *name : {"I", "J", "K"}) {
       const json::Array *list = ax ? ax->getArray(name) : nullptr;
@@ -471,6 +484,10 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
     stepped = only && guardRefusal && strided && shape;
     batched = stepped && batchRefusal;
   }
+  // A split axis whose guard a level's stride stands for: the lowering reads the steps and the
+  // windows from the nest.
+  if (splitAxes && splitGuard)
+    stepped = true;
   if (*status != "VERIFIED" && !viewsUnmapped && !batched && !splitAxes && !stepped) {
     std::string first;
     if (!refusals->empty())
