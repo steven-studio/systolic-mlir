@@ -1,0 +1,31 @@
+[3000200000] ok    S1: no CLKOUT for 3 ms -> no lock, no clk_dpti edges (0), link down
+[3000200000] ok    S1: controller retried, 2 MMCM resets
+[3000200000] ok    S1: dpti_rst held high without a clock
+[3001959855] ok    S2: link up after 1.8 us (LOCKED 1, state 2)
+[3003640272] S2: clk_dpti period 16.6680 ns over 100 cycles
+[3003640272] ok    S2: clk_dpti is 60 MHz
+[3003973632] S2: clk_dpti rising edge 0.0000 ns after CLKOUT (mean of 20; 16.667 = aligned one cycle on)
+[3003973632] ok    S2: link up, resets released, no fatal
+[3003981966] S3: CLKOUT stopped
+[3024027081] S3: clk_dpti rising edges after the last CLKOUT edge: 4 (MMCM VCO free-running until reset)
+[3024027081] ok    S3: LOCKED low, link down, dpti_rst and ui_link_rst high, no fatal (state 0)
+[3044027081] ok    S3: clk_dpti stopped (no edges in 20 us)
+[3045803553] ok    S4: link up after 1.8 us (LOCKED 1, state 2)
+[3045803553] ok    S4: relocked, one drop counted (1), no fatal
+[3047485446] S4: clk_dpti period 16.6680 ns over 100 cycles
+[3047485446] ok    S4: clk_dpti is 60 MHz
+[3047818806] S4: clk_dpti rising edge 0.0000 ns after CLKOUT (mean of 20; 16.667 = aligned one cycle on)
+[3047827140] S5: CLKOUT stopped
+[3057844779] ok    S5: DRAIN while the engine is busy, clk_dpti side frozen not reset (state 3 dpti_rst 0)
+[3062857779] ok    S5: engine finished in time -> DOWN, no fatal (state 0)
+[3064612329] ok    S5: link up after 1.8 us (LOCKED 1, state 2)
+[3064620150] S6: CLKOUT stopped
+[3106721529] ok    S6: engine stuck -> FATAL, both sides held in reset (state 4)
+[3406721529] ok    S6: CLKOUT back, link stays down while FATAL
+[3407501529] ok    S6 after ui_rst_n: link up after 0.7 us (LOCKED 1, state 2)
+[3407501529] ok    S6: ui_rst_n cleared FATAL
+SUMMARY clk_dpti edges total 18499; with LOCKED=0 and dpti_rst=0: 6 in all, at most 2 per lock loss, shortest period among them 16.668 ns
+SUMMARY shortest clk_dpti high phase 8.328 ns, low phase 8.335 ns (RST-cut high phases excluded)
+SUMMARY MMCM resets issued 5, link drops 0
+RESULT PASS
+exit=0

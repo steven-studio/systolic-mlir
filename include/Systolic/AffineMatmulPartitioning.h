@@ -2,6 +2,7 @@
 #define SYSTOLIC_AFFINE_MATMUL_PARTITIONING_H
 
 #include "Systolic/AffineMatmulAnalysis.h"
+#include "Systolic/LogicalBox.h"
 
 #include "mlir/Analysis/Presburger/IntegerRelation.h"
 #include "mlir/Support/LLVM.h"
@@ -13,19 +14,6 @@
 
 namespace mlir {
 namespace systolic {
-
-/// Logical GEMM coordinates, in the order LogicalBox and DenseLogicalGemm
-/// index them.
-enum LogicalGemmDim : unsigned { kLogicalI = 0, kLogicalJ = 1, kLogicalK = 2 };
-
-/// A rectangular region of the dense logical GEMM space: the ordinals
-/// lower[d] .. lower[d] + extent[d] - 1 of logical coordinate d (I, J, K).
-struct LogicalBox {
-  std::array<int64_t, 3> lower{};
-  std::array<int64_t, 3> extent{};
-
-  int64_t volume() const { return extent[0] * extent[1] * extent[2]; }
-};
 
 /// A recognized GEMM whose logical coordinates are each driven by their own
 /// set of normalized loop ordinals z (LogicalMatmul::normalization), any

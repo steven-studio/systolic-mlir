@@ -1,0 +1,11 @@
+{
+ "source": "/home/steven-studio/work/systolic-mlir/cosmic_test.c",
+ "runtime": "soft",
+ "submission": "synchronous",
+ "k_max_8x8": 16,
+ "k_max_4x4": 16,
+ "pipeline_depth": 1,
+ "verify": false,
+ "offloaded": ["cosmic_matrix_blaster"],
+ "translated_not_offloaded": []
+}

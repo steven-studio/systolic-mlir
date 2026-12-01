@@ -70,7 +70,7 @@
 #ifndef SYSTOLIC_NESTRECORDLOWERING_H
 #define SYSTOLIC_NESTRECORDLOWERING_H
 
-#include "Systolic/NestRecordGate.h"
+#include "Systolic/NestRecordChecks.h"
 
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"

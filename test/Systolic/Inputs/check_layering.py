@@ -26,8 +26,15 @@ Exit status: 0 the boundary holds; 1 a rule is broken (or a planned header is go
 entry is not moved); 2 the check could not be made (the file is not there, or the compiler's
 list was asked for and cannot be read).
 
+Two sets of rules (--rules). `records-mode`, the default, is the one above. `backend` keeps
+the backend apart from the legacy frontend: the files that lower a GEMM from its verified
+record (--systolic-lower-from-records) and the steps every lowering shares must not depend
+on the recognizer of affine GEMM nests (Systolic/AffineMatmulAnalysis.h) or on any header of
+the paths built on it, so that the backend builds, links and runs without that frontend.
+
 Usage:
   check_layering.py --source-root ROOT                     the includes only
+                    [--rules records-mode|backend]         which rules (default: records-mode)
                     [--build-root DIR]                     and the compiler's list of that build
                     [--find-build-root-from PATH]          ... of the build PATH is inside
                     [--deps-file FILE]                     ... read from FILE (ninja -t deps OBJECT)
@@ -70,6 +77,53 @@ RULES = [
         },
     },
 ]
+
+# The headers of the legacy frontend: the recognizer of affine GEMM nests, its lattice, its
+# partitioner, the general affine and kernel-coset paths, the records mode that asks the
+# recognizer first, and the gate that compares a record with what the recognizer found.
+# Every Systolic/RankPartition*.h of the tree is added to them when the rules are read.
+LEGACY_FRONTEND = {
+    "Systolic/AffineMatmulAnalysis.h": "the recognizer of affine GEMM nests (LogicalMatmul)",
+    "Systolic/AffineMatmulPartitioning.h": "the partition of a recognized GEMM's domain, which includes the recognizer",
+    "Systolic/GeneralAffineMatmul.h": "the general affine path of the recognizer",
+    "Systolic/KernelCosetLowering.h": "the kernel-coset path of the recognizer",
+    "Systolic/IntegerLattice.h": "the recognizer's lattice",
+    "Systolic/GeneralizedMatmulToSystolic.h": "the records mode that asks the recognizer first",
+    "Systolic/NestRecordGate.h": "the gate that compares a record with what the recognizer found",
+}
+
+BACKEND_ADVICE = [
+    "A file of the backend must not depend on the legacy frontend, itself or through a header it",
+    "includes. What a lowering from records needs of a record is in Systolic/NestRecordChecks.h and",
+    "Systolic/NestRecordLowering.h; a box of the logical GEMM space is Systolic/LogicalBox.h.",
+    "後端檔案不應依賴舊前端（affine 辨識器及其路徑）的標頭；請改用 NestRecordChecks / NestRecordLowering / LogicalBox。",
+]
+
+
+def backend_rules(root):
+    legacy = dict(LEGACY_FRONTEND)
+    for header in sorted((root / "include" / "Systolic").glob("RankPartition*.h")):
+        legacy["Systolic/" + header.name] = "a path built on the recognizer (rank partition)"
+    low_level = {
+        "mlir/Dialect/MemRef/IR/MemRef.h":
+            "memref operations: views, tables and matrices are made by MatmulTileLowering",
+        "mlir/Dialect/Arith/IR/Arith.h":
+            "arith operations: index arithmetic belongs to the emission, not to the walk",
+        "mlir/Dialect/Affine/IR/AffineOps.h":
+            "affine operations: the lowering from a record names none, and reads the nest through "
+            "Systolic/NestRecordLowering.h",
+    }
+    files = [
+        ("RecordDrivenLowering.cpp", "the lowering of a GEMM from its record", {**legacy, **low_level}),
+        ("LowerFromRecords.cpp", "the pass --systolic-lower-from-records", legacy),
+        ("NestRecordChecks.cpp", "the checks of a record by itself", legacy),
+        ("NestRecordLowering.cpp", "the record against the nest's own IR", legacy),
+        ("MatmulTileLowering.cpp", "the steps every lowering shares", legacy),
+        ("SystolicTilePlan.cpp", "the plan of a GEMM on the fleet", legacy),
+    ]
+    return [{"file": "lib/Systolic/Transforms/" + name, "role": role, "FORBIDDEN": forbidden, "PLANNED": {},
+             "ADVICE": BACKEND_ADVICE} for name, role, forbidden in files]
+
 
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"]+)[>"]', re.M)
 
@@ -174,6 +228,7 @@ def main():
     parser.add_argument("--find-build-root-from")
     parser.add_argument("--deps-file")
     parser.add_argument("--require-deps", action="store_true")
+    parser.add_argument("--rules", choices=["records-mode", "backend"], default="records-mode")
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -186,7 +241,7 @@ def main():
                 break
 
     status = 0
-    for rule in RULES:
+    for rule in (RULES if args.rules == "records-mode" else backend_rules(root)):
         relative = rule["file"]
         path = root / relative
         if not path.is_file():
@@ -218,7 +273,7 @@ def main():
                       "(the compiler's -H on the file shows the chain)")
             print(f"  forbidden because it brings {forbidden[header]}")
         if broken:
-            for line in ADVICE:
+            for line in rule.get("ADVICE", ADVICE):
                 print(line)
             status = max(status, 1)
 

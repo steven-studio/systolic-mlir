@@ -20,6 +20,7 @@ llvm_update_compile_flags(tensor-space-dependencies-test)
 
 target_link_libraries(tensor-space-dependencies-test PRIVATE
   MLIRSystolic
+  MLIRSystolicLegacyFrontend
   MLIRSystolicTransforms
   MLIRExecutionEngine
   MLIRExecutionEngineUtils
@@ -54,6 +55,7 @@ target_link_libraries(rank-partition-presburger-test PRIVATE
   MLIRBufferizationDialect
   MLIRPresburger
   MLIRSystolic
+  MLIRSystolicLegacyFrontend
   MLIRSystolicTransforms
   MLIRExecutionEngine
   MLIRExecutionEngineUtils

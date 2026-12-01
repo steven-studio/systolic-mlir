@@ -1,0 +1,1 @@
+cd ~/work/systolic-mlir && SYSTOLIC_PROJ_TAG=recovery1 vivado -mode batch -nojournal -log build_recovery/round1_vivado.log -source rtl/multi_200t/tile_pipelined/dma/dma_top_build.tcl -tclargs build v1 512 512 1 1 3

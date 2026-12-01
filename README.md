@@ -118,6 +118,25 @@ USB 資料抵達時間與運算元就緒狀態也會限制實際執行時機。
 對於程式中已寫出的、以最小值截短邊界的分塊，MLIR 路徑提供辨識與還原未分塊迴圈的功能；
 `systolic-cfront` 不會轉譯 `min`。
 
+### 後端與舊前端的分層（純 records 入口）
+
+編譯器的轉換分成兩個函式庫，依賴方向只有一個：
+
+| 函式庫 | 內容 | 連結 |
+|---|---|---|
+| `MLIRSystolicTransforms`（後端） | 由已驗證 record 降階 GEMM（`--systolic-lower-from-records`）、各降階共用的步驟（`MatmulTileLowering`）、分塊規劃與排程、成本模型、FPGA 降階與 pipeline | 不連結舊前端 |
+| `MLIRSystolicLegacyFrontend`（舊前端） | affine GEMM 辨識器（`AffineMatmulAnalysis`）與建立在其上的路徑：`--affine-matmul-to-systolic`、general-affine、kernel-coset、rank-partition | 連結後端 |
+
+- `--systolic-lower-from-records="nest-records=FILE"`：每個迴圈巢狀只依其已驗證的 record 降階，
+  不執行本專案的任何辨識器。record 由專案外部產生（`gemm-opt`）；本專案保留的是降階本身應負的檢查：
+  record 自身的檢查與 binding、record 的 view 與巢狀自身索引運算的比對、alias 閘門、浮點政策、
+  分塊為精確分割。
+- `systolic-cc --records-only [--nest-records FILE]`：以上述 pass 取代 `--affine-matmul-to-systolic`。
+  非預設；不加此選項時行為不變。
+- 分層由測試維持：`tools/systolic-backend-link` 只連結後端（後端若需要辨識器的符號即無法連結），
+  `test/Systolic/backend_layering.mlir` 以 `check_layering.py --rules backend` 檢查後端檔案
+  不依賴舊前端的標頭。
+
 ### 成本模型
 
 [CostModel.cpp](lib/Systolic/Transforms/CostModel.cpp) 提供 V1 單次呼叫成本。

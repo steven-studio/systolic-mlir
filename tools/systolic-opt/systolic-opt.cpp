@@ -15,6 +15,7 @@ int main(int argc, char **argv) {
   mlir::systolic::registerSystolicPipelineDialects(registry);
 
   mlir::systolic::registerSystolicPasses();
+  mlir::systolic::registerSystolicLegacyFrontendPasses();
 
   // Upstream passes, so each stage of --systolic-runtime-to-llvm can also be
   // run on its own from the command line.

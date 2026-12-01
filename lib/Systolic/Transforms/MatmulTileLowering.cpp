@@ -10,7 +10,7 @@
 
 #include "Systolic/MatmulTileLowering.h"
 
-#include "Systolic/AffineMatmulPartitioning.h"
+#include "Systolic/LogicalBox.h"
 #include "Systolic/SystolicOps.h"
 
 #include "mlir/Dialect/Affine/IR/AffineOps.h"

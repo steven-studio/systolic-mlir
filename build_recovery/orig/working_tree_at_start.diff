@@ -1,0 +1,1255 @@
+diff --git a/rtl/multi_200t/tile_pipelined/dma/dma_top_build.tcl b/rtl/multi_200t/tile_pipelined/dma/dma_top_build.tcl
+index e72d1f2..cd2b50f 100644
+--- a/rtl/multi_200t/tile_pipelined/dma/dma_top_build.tcl
++++ b/rtl/multi_200t/tile_pipelined/dma/dma_top_build.tcl
+@@ -191,6 +191,19 @@ if {$HAVE_GOLDEN} {
+     puts "      python3 tools/seed_ref.py --mode 1 --kmax $K8   (K8 a multiple of 8)"
+ }
+ 
++# DPTI_CLK_PHASE=<degrees> overrides dpti_clk_gen's CLKOUT0 phase
++# (systolic_dma_top DPTI_CLKOUT0_PHASE, default 0).  Only for the phase sweep
++# that dpti_clk_gen.sv's header describes; pair it with SYSTOLIC_PROJ_TAG so a
++# swept build never replaces the default one.  It is recorded in
++# fpga_config.txt.
++set DPTI_CLK_PHASE 0.0
++if {[info exists ::env(DPTI_CLK_PHASE)]} {
++    set DPTI_CLK_PHASE $::env(DPTI_CLK_PHASE)
++    if {![regexp {^-?[0-9]+(\.[0-9]+)?$} $DPTI_CLK_PHASE] || abs($DPTI_CLK_PHASE) > 180.0} {
++        error "DPTI_CLK_PHASE must be a decimal number of degrees in -180..180, got '$DPTI_CLK_PHASE'"
++    }
++}
++
+ # One project per (variant, K8, K4, NUM_8X8, NUM_4X4) so bitstreams of
+ # different geometries coexist and 'read' cannot open the wrong one; K8 and K4
+ # are both in the name, so (32,16) and (16,32) never overwrite each other.
+@@ -245,6 +258,9 @@ set XCI     $SCRIPT_DIR/ip/ddr3/mig_7series_0.xci
+ set FP_DIR  $ROOT/ip/fp32
+ set FP_IPS  [list floating_point_add_0 floating_point_mul_0]
+ set XDC     $SCRIPT_DIR/nexys_video_dma_top.xdc
++# FT2232H I/O timing (input/output delays, IOB, pull-ups, the lock
++# controller's crossings).  Read after XDC: it uses dpti_clkout and clk_dpti.
++set XDC_DPTI $SCRIPT_DIR/nexys_video_dpti_timing.xdc
+ set HOLD_TCL $SCRIPT_DIR/hold_margin.tcl
+ 
+ # The DMA side, then the compute core.
+@@ -272,6 +288,10 @@ set SRC [list \
+     $SCRIPT_DIR/dpti_output_cdc.sv \
+     $SCRIPT_DIR/dpti_beat_to_byte.sv \
+     $SCRIPT_DIR/dpti_byte_tx.sv \
++    $SCRIPT_DIR/dpti_sync245_phy.sv \
++    $SCRIPT_DIR/dpti_sync245_fifo.sv \
++    $SCRIPT_DIR/dpti_clk_gen.sv \
++    $SCRIPT_DIR/dpti_link_ctrl.sv \
+     $SCRIPT_DIR/dpti_mem_write_cdc.sv \
+     $SCRIPT_DIR/dpti_mem_write_engine.sv \
+     $SCRIPT_DIR/dpti_mem_write_cdc_engine.sv \
+@@ -302,9 +322,9 @@ set SRC [list \
+ 
+ # -----------------------------------------------------------------------------
+ proc build {} {
+-    global PART PROJ_DIR PROJ_NAME TOP XCI SRC XDC JOBS BOARD_REPO BOARD_PART
++    global PART PROJ_DIR PROJ_NAME TOP XCI SRC XDC XDC_DPTI JOBS BOARD_REPO BOARD_PART
+ 
+-    foreach f [concat [list $XCI $XDC] $SRC] {
++    foreach f [concat [list $XCI $XDC $XDC_DPTI] $SRC] {
+         if {![file exists $f]} { error "missing: $f" }
+     }
+ 
+@@ -335,7 +355,8 @@ proc build {} {
+ }
+ 
+ proc build_body {} {
+-    global PART PROJ_DIR PROJ_NAME TOP XCI SRC XDC JOBS BOARD_REPO BOARD_PART
++    global PART PROJ_DIR PROJ_NAME TOP XCI SRC XDC XDC_DPTI JOBS BOARD_REPO BOARD_PART
++    global DPTI_CLK_PHASE
+     global FP_DIR FP_IPS HOLD_TCL NARR K8 K4 KDIM EXPECT_WR_CHK EXPECT_C_CHK EXPECT_CYC
+     global WB_BASE USE_V2 VARIANT
+     global NUM_8X8 NUM_4X4
+@@ -412,6 +433,7 @@ proc build_body {} {
+ 
+     foreach f $SRC { add_files -norecurse $f }
+     add_files -fileset constrs_1 -norecurse $XDC
++    add_files -fileset constrs_1 -norecurse $XDC_DPTI
+     set_property top $TOP [current_fileset]
+ 
+     # Geometry and the golden constants come from this script.  K_MAX_8X8 reaches
+@@ -426,10 +448,12 @@ proc build_body {} {
+         USE_LEGACY_JOB_PORTS=1'b0 \
+         USE_V2=1'b$USE_V2 \
+         EXPECT_WR_CHK=32'h$EXPECT_WR_CHK \
+-        EXPECT_C_CHK=32'h$EXPECT_C_CHK ] [current_fileset]
++        EXPECT_C_CHK=32'h$EXPECT_C_CHK \
++        DPTI_CLKOUT0_PHASE=$DPTI_CLK_PHASE ] [current_fileset]
+     puts "building $VARIANT at N=$NARR (USE_V2=$USE_V2), fleet ${NUM_8X8}x8x8 + ${NUM_4X4}x4x4, project $PROJ_DIR"
+     puts "K_MAX_8X8=$K8"
+     puts "K_MAX_4X4=$K4"
++    puts "DPTI_CLKOUT0_PHASE=$DPTI_CLK_PHASE degrees"
+     puts "K_DIM=$KDIM  (= K8: one fold of the 8x8's full depth; the top clamps it to K4 for the 4x4s)"
+     puts "golden row K8=$K8: EXPECT_WR_CHK=0x$EXPECT_WR_CHK EXPECT_C_CHK=0x$EXPECT_C_CHK EXPECT_CYC=$EXPECT_CYC[expr {$HAVE_GOLDEN ? {} : {  (none tabulated)}}]"
+ 
+@@ -480,6 +504,13 @@ proc build_body {} {
+     set dir  [get_property DIRECTORY [get_runs impl_1]]
+     set wns  [get_property STATS.WNS [get_runs impl_1]]
+     set whs  [get_property STATS.WHS [get_runs impl_1]]
++
++    # FT2232H I/O and clocking gate on the routed design.  Its reports go to
++    # $dir/dpti_io/; the verdict is recorded in fpga_config.txt and enforced
++    # below, after the record is written.
++    open_run impl_1
++    set dpti_io_ok [verify_dpti_io_after_impl $dir/dpti_io]
++    close_design
+     puts "\n=== bitstream ================================================="
+     puts "  $VARIANT  N=$NARR  K_MAX_8X8=$K8  K_MAX_4X4=$K4  fleet ${NUM_8X8}x8x8+${NUM_4X4}x4x4"
+     foreach b [glob -nocomplain $dir/*.bit] { puts "  $b" }
+@@ -493,11 +524,15 @@ proc build_body {} {
+         puts "  trustworthy.  Rebuild before reading."
+     }
+     foreach b [glob -nocomplain $dir/*.bit] {
+-        set cfg [write_fpga_config $dir/fpga_config.txt $b $wns $whs]
++        set cfg [write_fpga_config $dir/fpga_config.txt $b $wns $whs $dpti_io_ok]
+         puts "  parameters recorded in $cfg"
+         puts "  host side:  export SYSTOLIC_FPGA_CONFIG=$cfg"
+     }
+     close_project
++    if {!$dpti_io_ok} {
++        error "FT2232H I/O / clocking gate FAILED -- see $dir/dpti_io/summary.txt.\n\
++               Do not program this bitstream."
++    }
+ }
+ 
+ # -----------------------------------------------------------------------------
+@@ -505,8 +540,8 @@ proc build_body {} {
+ # KEY=VALUE form the runtime reads (runtime/fpga_matmul_tiled.h,
+ # fpga_runtime_get_config).  The runtime reads K_MAX_8X8, K_MAX_4X4, N,
+ # NUM_8X8 and NUM_4X4; every other line is for people.
+-proc write_fpga_config {path bit wns whs} {
+-    global K8 K4 KDIM NARR NUM_8X8 NUM_4X4 VARIANT USE_V2 SCRIPT_DIR
++proc write_fpga_config {path bit wns whs dpti_io_ok} {
++    global K8 K4 KDIM NARR NUM_8X8 NUM_4X4 VARIANT USE_V2 SCRIPT_DIR DPTI_CLK_PHASE
+     set slab8 [expr {($K8 + 7) / 8 * 8}]
+     set slab4 [expr {($K4 + 7) / 8 * 8}]
+     if {$NUM_8X8 == 0} {
+@@ -542,7 +577,9 @@ proc write_fpga_config {path bit wns whs} {
+     puts $f "RTL_TREE_DIRTY=$dirty"
+     puts $f "WNS_NS=$wns"
+     puts $f "WHS_NS=$whs"
+-    puts $f "TIMING_MET=[expr {($wns ne {} && $whs ne {} && $wns >= 0 && $whs >= 0) ? 1 : 0}]"
++    puts $f "TIMING_MET=[expr {($wns ne {} && $whs ne {} && $wns >= 0 && $whs >= 0 && $dpti_io_ok) ? 1 : 0}]"
++    puts $f "DPTI_IO_GATE=[expr {$dpti_io_ok ? {PASS} : {FAIL}}]"
++    puts $f "DPTI_CLKOUT0_PHASE=$DPTI_CLK_PHASE"
+     puts $f "BUILT=[clock format [clock seconds] -format {%Y-%m-%dT%H:%M:%S%z}]"
+     close $f
+     return $path
+@@ -646,25 +683,38 @@ proc pick_device {} {
+ # after synthesis and BEFORE allowing implementation to start.
+ #
+ # Implementation is forbidden unless Vivado itself reports both directions
+-# between dpti_clkout and clk_pll_i as Asynchronous Groups.
++# between clk_dpti (the DPTI logic's clock: dpti_clkout through dpti_clk_gen's
++# MMCM) and clk_pll_i as Asynchronous Groups, and clk_dpti is derived from the
++# dpti_clkout port clock.
+ proc verify_clock_groups_before_impl {} {
+     puts ""
+     puts "============================================================"
+     puts "=== PRE-IMPLEMENTATION CLOCK CONSTRAINT CHECK ==="
+     puts "============================================================"
+ 
+-    set dpti [get_clocks -quiet dpti_clkout]
++    set port [get_clocks -quiet dpti_clkout]
++    set dpti [get_clocks -quiet clk_dpti]
+     set pll  [get_clocks -quiet clk_pll_i]
+ 
+-    if {[llength $dpti] != 1} {
++    if {[llength $port] != 1} {
+         error "REPRODUCIBILITY CHECK FAILED: dpti_clkout clock not found"
+     }
+ 
++    if {[llength $dpti] != 1} {
++        error "REPRODUCIBILITY CHECK FAILED: clk_dpti clock not found (dpti_clk_gen MMCM output)"
++    }
++
+     if {[llength $pll] != 1} {
+         error "REPRODUCIBILITY CHECK FAILED: clk_pll_i clock not found"
+     }
+ 
+-    puts "dpti_clkout = $dpti"
++    set master [get_property MASTER_CLOCK $dpti]
++    if {$master ne "dpti_clkout"} {
++        error "REPRODUCIBILITY CHECK FAILED: clk_dpti is derived from '$master', not dpti_clkout"
++    }
++
++    puts "dpti_clkout = $port"
++    puts "clk_dpti    = $dpti  (master $master, period [get_property PERIOD $dpti] ns)"
+     puts "clk_pll_i   = $pll"
+ 
+     set report_fwd [report_clock_interaction \
+@@ -675,7 +725,7 @@ proc verify_clock_groups_before_impl {} {
+     puts $report_fwd
+ 
+     if {![string match "*Asynchronous Groups*" $report_fwd]} {
+-        error "REPRODUCIBILITY CHECK FAILED: dpti_clkout -> clk_pll_i is NOT Asynchronous Groups"
++        error "REPRODUCIBILITY CHECK FAILED: clk_dpti -> clk_pll_i is NOT Asynchronous Groups"
+     }
+ 
+     set report_rev [report_clock_interaction \
+@@ -686,8 +736,14 @@ proc verify_clock_groups_before_impl {} {
+     puts $report_rev
+ 
+     if {![string match "*Asynchronous Groups*" $report_rev]} {
+-        error "REPRODUCIBILITY CHECK FAILED: clk_pll_i -> dpti_clkout is NOT Asynchronous Groups"
++        error "REPRODUCIBILITY CHECK FAILED: clk_pll_i -> clk_dpti is NOT Asynchronous Groups"
++    }
++
++    set missing [dpti_ports_without_io_delay]
++    if {[llength $missing] > 0} {
++        error "REPRODUCIBILITY CHECK FAILED: FT2232H ports without I/O delay: $missing"
+     }
++    puts "FT2232H ports: every input has an input delay, every output an output delay."
+ 
+     puts ""
+     puts "CLOCK CONSTRAINT CHECK PASSED."
+@@ -695,6 +751,180 @@ proc verify_clock_groups_before_impl {} {
+     puts ""
+ }
+ 
++# The FT2232H ports, by direction as the FPGA sees them.  dpti_d is in both.
++proc dpti_in_ports {}  { get_ports {dpti_d[*] dpti_rxf_n dpti_txe_n} }
++proc dpti_out_ports {} { get_ports {dpti_d[*] dpti_rd_n dpti_wr_n dpti_oe_n} }
++
++# Ports Vivado does not time: an input with no path from it, or an output with
++# no path to it, under either delay type.  (A port with no input/output delay
++# has no timing path, so this is the same question check_timing's
++# no_input_delay / no_output_delay asks, answered per port.)
++proc dpti_ports_without_io_delay {} {
++    set missing {}
++    foreach p [dpti_in_ports] {
++        foreach dt {max min} {
++            if {[llength [get_timing_paths -quiet -from $p -delay_type $dt -max_paths 1]] == 0} {
++                lappend missing "${p}:in:$dt"
++            }
++        }
++    }
++    foreach p [dpti_out_ports] {
++        foreach dt {max min} {
++            if {[llength [get_timing_paths -quiet -to $p -delay_type $dt -max_paths 1]] == 0} {
++                lappend missing "${p}:out:$dt"
++            }
++        }
++    }
++    return $missing
++}
++
++# -----------------------------------------------------------------------------
++# FT2232H I/O and clocking gate, on the ROUTED design (open_run impl_1).
++#
++# Writes every report to OUT and a verdict table to OUT/summary.txt; returns 1
++# only if all of these hold:
++#   1. no FT2232H port is unconstrained (input or output delay missing);
++#   2. input setup and hold slack >= 0 on every FT2232H input;
++#   3. output setup and hold slack >= 0 on every FT2232H output (dpti_d's
++#      data and output-enable paths included);
++#   4. WNS >= 0 and WHS >= 0 for the whole design;
++#   5. every register that captures an FT2232H input sits in that pin's
++#      ILOGIC, and every register that launches an FT2232H output (data and
++#      tristate) in that pin's OLOGIC;
++#   6. every strobe and tristate pad register has an asynchronous preset (and
++#      the data registers an asynchronous reset), so the pads go to their
++#      safe state without a clock;
++#   7. dpti_clk_gen's MMCM: COMPENSATION = ZHOLD, CLKFBIN driven by a BUFG
++#      fed from CLKFBOUT, CLKIN1 without CLOCK_DEDICATED_ROUTE = FALSE, and
++#      clk_dpti derived from dpti_clkout.
++# Never edits the design; only reads it.
++proc verify_dpti_io_after_impl {out} {
++    file mkdir $out
++    set ok 1
++    set lines {}
++    proc _dpti_note {var ok_var cond msg} {
++        upvar $var l
++        upvar $ok_var o
++        if {$cond} { lappend l "PASS  $msg" } else { lappend l "FAIL  $msg"; set o 0 }
++    }
++
++    # ---- reports (for people) -----------------------------------------------
++    report_clocks                    -file $out/clocks.rpt
++    report_clock_networks            -file $out/clock_networks.rpt
++    report_clock_utilization         -file $out/clock_utilization.rpt
++    report_clock_interaction -delay_type min_max -file $out/clock_interaction.rpt
++    report_cdc -details              -file $out/cdc.rpt
++    check_timing -verbose            -file $out/check_timing.rpt
++    report_methodology               -file $out/methodology.rpt
++    report_io                        -file $out/io.rpt
++    report_timing_summary -check_timing_verbose -max_paths 10 -file $out/timing_summary.rpt
++    report_timing -from [dpti_in_ports] -delay_type max -max_paths 30 -nworst 1 -file $out/input_setup.rpt
++    report_timing -from [dpti_in_ports] -delay_type min -max_paths 30 -nworst 1 -file $out/input_hold.rpt
++    report_timing -to [dpti_out_ports]  -delay_type max -max_paths 30 -nworst 1 -file $out/output_setup.rpt
++    report_timing -to [dpti_out_ports]  -delay_type min -max_paths 30 -nworst 1 -file $out/output_hold.rpt
++    report_datasheet                 -file $out/datasheet.rpt
++
++    # ---- 1. unconstrained ports ---------------------------------------------
++    set missing [dpti_ports_without_io_delay]
++    _dpti_note lines ok [expr {[llength $missing] == 0}] \
++        "unconstrained FT2232H ports: [expr {[llength $missing] ? $missing : {none}}]"
++
++    # ---- 2/3. per-port I/O slack --------------------------------------------
++    lappend lines ""
++    lappend lines [format "      %-14s %-4s %10s %10s" port dir setup hold]
++    foreach {dir ports opt} [list in [dpti_in_ports] -from out [dpti_out_ports] -to] {
++        foreach p $ports {
++            set su [get_timing_paths -quiet $opt $p -delay_type max -max_paths 1]
++            set ho [get_timing_paths -quiet $opt $p -delay_type min -max_paths 1]
++            set s_su [expr {[llength $su] ? [get_property SLACK $su] : {none}}]
++            set s_ho [expr {[llength $ho] ? [get_property SLACK $ho] : {none}}]
++            set good [expr {$s_su ne {none} && $s_ho ne {none} && $s_su ne {} && $s_ho ne {} \
++                            && $s_su >= 0 && $s_ho >= 0}]
++            if {!$good} { set ok 0 }
++            lappend lines [format "%-5s %-14s %-4s %10s %10s" \
++                [expr {$good ? {PASS} : {FAIL}}] $p $dir $s_su $s_ho]
++        }
++    }
++    lappend lines ""
++
++    # ---- 4. WNS / WHS ---------------------------------------------------------
++    set wp [get_timing_paths -quiet -delay_type max -max_paths 1]
++    set hp [get_timing_paths -quiet -delay_type min -max_paths 1]
++    set wns [expr {[llength $wp] ? [get_property SLACK $wp] : {}}]
++    set whs [expr {[llength $hp] ? [get_property SLACK $hp] : {}}]
++    _dpti_note lines ok [expr {$wns ne {} && $wns >= 0}] "WNS = $wns ns"
++    _dpti_note lines ok [expr {$whs ne {} && $whs >= 0}] "WHS = $whs ns (includes hold_margin.tcl's 0.150 ns on ui_clk)"
++
++    # ---- 5/6. I/O register packing and async preset ---------------------------
++    foreach {dir ports} [list in [dpti_in_ports] out [dpti_out_ports]] {
++        foreach p $ports {
++            set xy ?
++            regexp {X[0-9]+Y[0-9]+$} [get_sites -quiet -of_objects $p] xy
++            if {$dir eq "in"} {
++                set pins [all_fanout -quiet -from $p -flat -endpoints_only]
++                set want ILOGIC
++            } else {
++                set pins [all_fanin -quiet -to $p -flat -startpoints_only]
++                set want OLOGIC
++            }
++            set regs [get_cells -quiet -of_objects $pins -filter {IS_SEQUENTIAL}]
++            if {[llength $regs] == 0} {
++                _dpti_note lines ok 0 "$p ($dir): no register found"
++                continue
++            }
++            foreach r $regs {
++                set loc [get_property LOC $r]
++                _dpti_note lines ok [string match "${want}_$xy" $loc] \
++                    "$p ($dir): $r at $loc (want ${want}_$xy)"
++                # Strobes and tristate controls must PRESET (high = inactive /
++                # released) asynchronously; the data register d_o_r only needs
++                # an asynchronous reset of either kind, its pad being high-Z
++                # while d_t_r is preset.
++                if {$dir eq "out"} {
++                    set ref [get_property REF_NAME $r]
++                    set want_ref [expr {[string match "*d_o_r_reg*" $r] ? {FDPE FDCE} : {FDPE}}]
++                    _dpti_note lines ok [expr {[lsearch -exact $want_ref $ref] >= 0}] \
++                        "$p (out): $r is $ref (want [join $want_ref /]: safe without a clock)"
++                }
++            }
++        }
++    }
++
++    # ---- 7. MMCM and clock --------------------------------------------------
++    lappend lines ""
++    set mmcm [get_cells -quiet -hierarchical -filter {REF_NAME == MMCME2_ADV && NAME =~ *u_dpti_clk_gen*}]
++    if {[llength $mmcm] != 1} {
++        _dpti_note lines ok 0 "dpti_clk_gen MMCM: found [llength $mmcm] MMCME2_ADV"
++    } else {
++        _dpti_note lines ok [expr {[get_property COMPENSATION $mmcm] eq "ZHOLD"}] \
++            "MMCM $mmcm at [get_property LOC $mmcm]: COMPENSATION = [get_property COMPENSATION $mmcm]"
++        set fbdrv [get_cells -quiet -of_objects [get_pins -quiet -leaf -filter {DIRECTION == OUT} \
++                     -of_objects [get_nets -quiet -of_objects [get_pins $mmcm/CLKFBIN]]]]
++        set fbin  [get_cells -quiet -of_objects [get_pins -quiet -leaf -filter {DIRECTION == OUT} \
++                     -of_objects [get_nets -quiet -of_objects [get_pins -quiet $fbdrv/I]]]]
++        _dpti_note lines ok [expr {[llength $fbdrv] == 1 && [get_property REF_NAME $fbdrv] eq "BUFG" \
++                                   && $fbin eq $mmcm}] \
++            "MMCM feedback: CLKFBIN <- [expr {[llength $fbdrv] ? [get_property REF_NAME $fbdrv] : {nothing}}] <- $fbin"
++        set cdr [get_property CLOCK_DEDICATED_ROUTE [get_nets -quiet -of_objects [get_pins $mmcm/CLKIN1]]]
++        _dpti_note lines ok [expr {[string toupper $cdr] ne "FALSE"}] \
++            "MMCM CLKIN1 net CLOCK_DEDICATED_ROUTE = '[expr {$cdr eq {} ? {(default)} : $cdr}]'"
++    }
++    set cd [get_clocks -quiet clk_dpti]
++    _dpti_note lines ok [expr {[llength $cd] == 1 && [get_property MASTER_CLOCK $cd] eq "dpti_clkout"}] \
++        "clk_dpti: [expr {[llength $cd] ? "period [get_property PERIOD $cd] ns, master [get_property MASTER_CLOCK $cd]" : {missing}}]"
++
++    set f [open $out/summary.txt w]
++    puts $f "FT2232H I/O and clocking gate -- [expr {$ok ? {PASS} : {FAIL}}]"
++    puts $f "slack in ns; reports in this directory"
++    foreach l $lines { puts $f $l }
++    close $f
++
++    puts "\n=== FT2232H I/O and clocking gate: [expr {$ok ? {PASS} : {FAIL}}] ==="
++    foreach l $lines { puts "  $l" }
++    puts "  reports: $out"
++    return $ok
++}
++
+ proc arm_run {v n} {
+     set pn [get_hw_probes -of_objects $v -quiet]
+     set probe_n ""
+diff --git a/rtl/multi_200t/tile_pipelined/dma/dpti_mem_write_cdc_engine.sv b/rtl/multi_200t/tile_pipelined/dma/dpti_mem_write_cdc_engine.sv
+index 9aeaeb1..ea99850 100644
+--- a/rtl/multi_200t/tile_pipelined/dma/dpti_mem_write_cdc_engine.sv
++++ b/rtl/multi_200t/tile_pipelined/dma/dpti_mem_write_cdc_engine.sv
+@@ -43,6 +43,9 @@ module dpti_mem_write_cdc_engine #(
+ 
+     input  wire                     ui_clk,
+     input  wire                     ui_rst_n,
++    // Resets only the ui_clk half of the crossing (not the AXI engine): the
++    // DPTI link reset, applied together with src_rst (dpti_link_ctrl).
++    input  wire                     ui_cdc_rst,
+ 
+     output wire                     busy,
+     output wire                     done,
+@@ -101,7 +104,7 @@ module dpti_mem_write_cdc_engine #(
+         .src_ready     (src_ready),
+ 
+         .dst_clk       (ui_clk),
+-        .dst_rst       (~ui_rst_n),
++        .dst_rst       (~ui_rst_n | ui_cdc_rst),
+ 
+         .dst_start     (writer_start),
+         .dst_base_addr (writer_base_addr),
+diff --git a/rtl/multi_200t/tile_pipelined/dma/dpti_sync245_phy.sv b/rtl/multi_200t/tile_pipelined/dma/dpti_sync245_phy.sv
+index cc59285..293bc72 100644
+--- a/rtl/multi_200t/tile_pipelined/dma/dpti_sync245_phy.sv
++++ b/rtl/multi_200t/tile_pipelined/dma/dpti_sync245_phy.sv
+@@ -21,13 +21,17 @@
+ // Clocking assumption (integration, not this file): clk is phase-aligned to the
+ // FT2232H CLKOUT at the FPGA pins (e.g. an MMCM with zero-delay compensation),
+ // so that every pad register below meets Table 4.1 when packed into the IOB.
++// In systolic_dma_top that clock is dpti_clk_gen's clk_dpti; whether Table 4.1
++// is met is decided by STA against nexys_video_dpti_timing.xdc, not here.
+ //
+ // ---------------------------------------------------------------------------
+ // Cycle model.  Edge k = a rising edge of clk (= of CLKOUT).
+ //
+ //   Pad registers (IOB):
+ //     inputs  rxf_q, txe_q, d_q   capture the pins as they stood before edge k
+-//     outputs rd_n_r, oe_n_r, wr_n_r, d_o_r, d_t_r drive the pins during (k, k+1]
++//     outputs rd_n_pad, oe_n_pad, wr_n_pad, d_o_r, d_t_r drive the pins during
++//             (k, k+1]; rd_n_r / oe_n_r / wr_n_r are fabric twins of the
++//             three strobes, equal to them at every edge
+ //     -> the chip samples at edge k+1 exactly what was registered at edge k.
+ //
+ //   Shadows: rd_low_prev / wr_low_prev hold, after edge k, what RD# / WR# were
+@@ -105,6 +109,8 @@ module dpti_sync245_phy #(
+     output wire        tx_ready,
+ 
+     // ---- status ----
++    output wire        dbg_rxf_avail,    // registered: RXF# was low at the last edge
++    output wire        dbg_rd_active,    // registered: RD# is being driven low
+     output wire [1:0]  bus_mode,         // 0 IDLE, 1 RX, 2 TX
+     output reg         err_rx_overflow,  // sticky; must never set
+     output reg  [31:0] rx_xfer_count,    // bytes the chip handed over
+@@ -148,11 +154,32 @@ module dpti_sync245_phy #(
+     (* IOB = "TRUE" *) reg       rxf_q;
+     (* IOB = "TRUE" *) reg       txe_q;
+ 
+-    (* IOB = "TRUE" *) reg       rd_n_r;
+-    (* IOB = "TRUE" *) reg       oe_n_r;
+-    (* IOB = "TRUE" *) reg       wr_n_r;
+     (* IOB = "TRUE" *) reg [7:0] d_o_r;
+-    (* IOB = "TRUE" *) reg [7:0] d_t_r;   // one register per bit, one per IOB
++    // One register per bit, one per IOB.  All eight always hold the same value,
++    // so without DONT_TOUCH synthesis merges them into one register that can
++    // sit in at most one OLOGIC.  d_t_q is their fabric twin (see below).
++    (* IOB = "TRUE", DONT_TOUCH = "TRUE" *) reg [7:0] d_t_r;
++    (* DONT_TOUCH = "TRUE" *)               reg       d_t_q;
++
++    // RD#, OE#, WR#: two registers each, loaded with the same value at the
++    // same edge.  The *_pad copy drives only its pad and can therefore be
++    // packed into the OLOGIC (an OLOGIC register has no path back to the
++    // fabric); the *_r copy is the state the logic below reads.  DONT_TOUCH on
++    // both keeps synthesis from merging the equivalent pair, which would put
++    // the fabric loads back on the pad register and make it unpackable.
++    //
++    // A pad register must not read itself either.  Left to hold its value
++    // implicitly, synthesis may build the hold as a LUT fed from the
++    // register's own Q (it did for d_t_r and wr_n_pad: Shape Builder 18-132,
++    // Place 30-722), and that Q-to-fabric load keeps it out of the OLOGIC.
++    // So every pad register is loaded at every edge, by default from its
++    // fabric twin, which always holds the same value.
++    (* IOB = "TRUE", DONT_TOUCH = "TRUE" *) reg rd_n_pad;
++    (* IOB = "TRUE", DONT_TOUCH = "TRUE" *) reg oe_n_pad;
++    (* IOB = "TRUE", DONT_TOUCH = "TRUE" *) reg wr_n_pad;
++    (* DONT_TOUCH = "TRUE" *)               reg rd_n_r;
++    (* DONT_TOUCH = "TRUE" *)               reg oe_n_r;
++    (* DONT_TOUCH = "TRUE" *)               reg wr_n_r;
+ 
+     always @(posedge clk) begin
+         d_q <= pad_d_i;
+@@ -169,9 +196,12 @@ module dpti_sync245_phy #(
+         end
+     end
+ 
+-    assign pad_rd_n = rd_n_r;
+-    assign pad_oe_n = oe_n_r;
+-    assign pad_wr_n = wr_n_r;
++    assign dbg_rxf_avail = !rxf_q;
++    assign dbg_rd_active = !rd_n_r;
++
++    assign pad_rd_n = rd_n_pad;
++    assign pad_oe_n = oe_n_pad;
++    assign pad_wr_n = wr_n_pad;
+     assign pad_d_o  = d_o_r;
+     assign pad_d_t  = d_t_r;
+ 
+@@ -261,13 +291,20 @@ module dpti_sync245_phy #(
+     // if any, has its outcome in tx_acc / tx_rej now).
+     wire tx_slot = wr_n_r;
+ 
++    // RD# for the next edge while in M_RX.
++    wire rd_n_rx_next = !(!oe_n_r && !rxf_q && rx_space);
++
+     always @(posedge clk or posedge rst) begin
+         if (rst) begin
+             rd_n_r          <= 1'b1;
++            rd_n_pad        <= 1'b1;
+             oe_n_r          <= 1'b1;
++            oe_n_pad        <= 1'b1;
+             wr_n_r          <= 1'b1;
++            wr_n_pad        <= 1'b1;
+             d_o_r           <= 8'h00;
+             d_t_r           <= 8'hFF;
++            d_t_q           <= 1'b1;
+             rd_low_prev     <= 1'b0;
+             wr_low_prev     <= 1'b0;
+             mode            <= M_IDLE;
+@@ -280,6 +317,13 @@ module dpti_sync245_phy #(
+             tx_reject_count <= 32'd0;
+         end
+         else begin
++            // Pad registers hold through their twins, never through their
++            // own Q (see the declarations).  Overridden below.
++            rd_n_pad <= rd_n_r;
++            oe_n_pad <= oe_n_r;
++            wr_n_pad <= wr_n_r;
++            d_t_r    <= {8{d_t_q}};
++
+             rd_low_prev <= !rd_n_r;
+             wr_low_prev <= !wr_n_r;
+ 
+@@ -297,9 +341,13 @@ module dpti_sync245_phy #(
+             // ----------------------------------------------------------
+             M_IDLE: begin
+                 rd_n_r <= 1'b1;
++                rd_n_pad <= 1'b1;
+                 oe_n_r <= 1'b1;
++                oe_n_pad <= 1'b1;
+                 wr_n_r <= 1'b1;
++                wr_n_pad <= 1'b1;
+                 d_t_r  <= 8'hFF;
++                d_t_q  <= 1'b1;
+ 
+                 if (!turn_done)
+                     turn_cnt <= turn_cnt + 1'b1;
+@@ -308,13 +356,16 @@ module dpti_sync245_phy #(
+                     if (rx_want && (!tx_want || last_tx)) begin
+                         mode      <= M_RX;
+                         oe_n_r    <= 1'b0;   // RD# follows no earlier than next edge
++                        oe_n_pad  <= 1'b0;
+                         burst_cnt <= {BW{1'b0}};
+                     end
+                     else if (tx_want) begin
+                         mode      <= M_TX;
+                         d_t_r     <= 8'h00;
++                        d_t_q     <= 1'b0;
+                         d_o_r     <= tx_next;
+                         wr_n_r    <= 1'b0;   // data and WR# launched together
++                        wr_n_pad  <= 1'b0;
+                         burst_cnt <= {BW{1'b0}};
+                     end
+                 end
+@@ -330,15 +381,19 @@ module dpti_sync245_phy #(
+                     // edge (RD# low before it) is already in d_q / rd_low_prev.
+                     mode     <= M_IDLE;
+                     rd_n_r   <= 1'b1;
++                    rd_n_pad <= 1'b1;
+                     oe_n_r   <= 1'b1;
++                    oe_n_pad <= 1'b1;
+                     turn_cnt <= {TW{1'b0}};
+                     last_tx  <= 1'b0;
+                 end
+                 else begin
+                     oe_n_r <= 1'b0;
++                    oe_n_pad <= 1'b0;
+                     // OE# is already low on the pins (oe_n_r == 0 here), so
+                     // RD# low from this edge satisfies OE#-before-RD#.
+-                    rd_n_r <= !(!oe_n_r && !rxf_q && rx_space);
++                    rd_n_r   <= rd_n_rx_next;
++                    rd_n_pad <= rd_n_rx_next;
+                 end
+             end
+ 
+@@ -350,18 +405,21 @@ module dpti_sync245_phy #(
+                 if (!tx_slot) begin
+                     // A strobe is on the pins: always follow it with a gap.
+                     wr_n_r <= 1'b1;
++                    wr_n_pad <= 1'b1;
+                 end
+                 else if (!tx_left_ge1 ||
+                          (rx_want && (txe_q || burst_cnt >= TX_BURST_C))) begin
+                     // Nothing in flight (outcome handled this edge): release.
+                     mode     <= M_IDLE;
+                     d_t_r    <= 8'hFF;
++                    d_t_q    <= 1'b1;
+                     turn_cnt <= {TW{1'b0}};
+                     last_tx  <= 1'b1;
+                 end
+                 else if (!txe_q) begin
+                     d_o_r  <= tx_next;
+                     wr_n_r <= 1'b0;
++                    wr_n_pad <= 1'b0;
+                 end
+             end
+ 
+diff --git a/rtl/multi_200t/tile_pipelined/dma/nexys_video_dma_top.xdc b/rtl/multi_200t/tile_pipelined/dma/nexys_video_dma_top.xdc
+index 8d467eb..db2f35c 100644
+--- a/rtl/multi_200t/tile_pipelined/dma/nexys_video_dma_top.xdc
++++ b/rtl/multi_200t/tile_pipelined/dma/nexys_video_dma_top.xdc
+@@ -26,9 +26,15 @@ set_property -dict { PACKAGE_PIN P17 IOSTANDARD LVCMOS33 } [get_ports { dpti_siw
+ set_property -dict { PACKAGE_PIN Y18 IOSTANDARD LVCMOS33 } [get_ports { dpti_clkout }]
+ 
+ # FT2232H synchronous FIFO interface clock.
+-# CLKOUT is a 60 MHz source clock for the DPTI interface.
++# CLKOUT is a 60 MHz source clock for the DPTI interface.  It drives only the
++# MMCM in dpti_clk_gen; the DPTI logic runs on that MMCM's output, named
++# clk_dpti here (the rename form of create_generated_clock: Vivado derives the
++# clock, including the MMCM's compensation and phase, and only the name is
++# set).  I/O timing: nexys_video_dpti_timing.xdc.
+ create_clock -add -name dpti_clkout -period 16.667 \
+   -waveform {0 8.3335} [get_ports { dpti_clkout }]
++create_generated_clock -name clk_dpti \
++  [get_pins -hierarchical -filter {NAME =~ *u_dpti_clk_gen/u_mmcm/CLKOUT0}]
+ 
+ #
+ #
+@@ -50,10 +56,16 @@ create_clock -add -name sys_clk_pin -period 10.000 -waveform {0 5} [get_ports {
+ 
+ # DPTI clock and the MIG ui_clk-derived clock are independent clock domains.
+ # CDC between them is handled explicitly by dpti_mem_write_cdc /
+-# dpti_async_fifo.  Do not time these paths as synchronous inter-clock paths.
++# dpti_async_fifo / dpti_cmd_async_fifo and dpti_link_ctrl's synchronizers.
++# Do not time these paths as synchronous inter-clock paths.
++#
++# Both groups take their generated clocks: the DPTI logic is on clk_dpti (the
++# MMCM output), not on dpti_clkout itself, and naming only dpti_clkout would
++# leave clk_dpti <-> clk_pll_i timed as synchronous.  sys_clk_pin's family is
++# the board oscillator and everything derived from it, clk_pll_i included.
+ set_clock_groups -asynchronous \
+-  -group [get_clocks dpti_clkout] \
+-  -group [get_clocks clk_pll_i]
++  -group [get_clocks -include_generated_clocks dpti_clkout] \
++  -group [get_clocks -include_generated_clocks sys_clk_pin]
+ 
+ ## reset button, active low                     Sch=cpu_resetn
+ set_property -dict { PACKAGE_PIN G4  IOSTANDARD LVCMOS15 } [get_ports { cpu_resetn }]
+diff --git a/rtl/multi_200t/tile_pipelined/dma/systolic_dma_top.sv b/rtl/multi_200t/tile_pipelined/dma/systolic_dma_top.sv
+index 999b65c..82ab735 100644
+--- a/rtl/multi_200t/tile_pipelined/dma/systolic_dma_top.sv
++++ b/rtl/multi_200t/tile_pipelined/dma/systolic_dma_top.sv
+@@ -203,7 +203,20 @@ module systolic_dma_top #(
+   // 0: production board build uses only the internal descriptor bridge.
+   //
+   // Keep the default enabled so existing simulation testbenches are unchanged.
+-  parameter bit USE_LEGACY_JOB_PORTS = 1'b1
++  parameter bit USE_LEGACY_JOB_PORTS = 1'b1,
++
++  // FT2232H physical layer.
++  //
++  // 1: dpti_sync245_phy -- registered pads (IOB candidates), registered OE#,
++  //    RD#/RXF# qualification at the capture edge, RX/TX FIFOs, bus
++  //    arbitration with turnaround, TX acceptance confirmed by TXE#/WR#.
++  // 0: the original dpti_byte_rx + dpti_byte_tx and their glue, unchanged.
++  // Both drive the same dpti_byte_* (RX) and rb_tx_byte_* (TX) streams.
++  parameter bit DPTI_PHY_SYNC245 = 1'b1,
++
++  // dpti_clk_gen's CLKOUT0 phase (degrees, 360 = 16.667 ns).  0 unless the
++  // routed I/O slacks call for a shift; see dpti_clk_gen.sv, PHASE.
++  parameter real DPTI_CLKOUT0_PHASE = 0.0
+ ) (
+   input  wire        sys_clk_pin,     // R4, 100 MHz
+   input  wire        cpu_resetn,      // G4, active low
+@@ -294,7 +307,8 @@ module systolic_dma_top #(
+   // The FT2232H drives/receives the data bus depending on direction.
+   //
+   // DPTI clock:
+-  //   dpti_clkout = FT2232H CLKO
++  //   dpti_clkout = FT2232H CLKO; it drives only dpti_clk_gen's MMCM, whose
++  //   output clk_dpti clocks the DPTI domain
+   //
+   // All *_n signals are active-low.
+   // ----------------------------------------------------------
+@@ -804,45 +818,92 @@ module systolic_dma_top #(
+ 
+   // Physical data bus ownership is selected by the output path.
+   // Otherwise the FPGA releases the bidirectional bus for input traffic.
++  // (DPTI_PHY_SYNC245 = 0; the pads are driven in g_legacy_phy below.)
+   wire [7:0] dpti_tx_data;
+   wire       dpti_tx_oe;
+   wire       dpti_tx_wr_n;
+ 
+-  assign dpti_d =
+-      dpti_tx_oe
+-          ? dpti_tx_data
+-          : 8'bz;
+-
+-  assign dpti_wr_n = dpti_tx_wr_n;
++  // What dpti_phy_debug records as "RXF# seen low" / "RD# asserted": the pads
++  // themselves for the legacy layer, registered copies for the sync245 PHY so
++  // that each pad keeps a single (IOB) register load.
++  wire       dpti_dbg_rxf_avail;
++  wire       dpti_dbg_rd_active;
+ 
+   // ------------------------------------------------------------------------
+-  // DPTI clock-domain reset.
++  // DPTI clock and link reset.
++  //
++  // Every register of the DPTI domain runs on clk_dpti: CLKOUT regenerated by
++  // dpti_clk_gen's MMCM so that it is aligned at the IOB registers with
++  // CLKOUT at the pin (see that file for the topology and why).  The port
++  // dpti_clkout feeds nothing but the MMCM.
+   //
+-  // dpti_host_rx is clocked by dpti_clkout, so synchronize the
+-  // system reset into the DPTI clock domain before using it there.
++  // dpti_rst (clk_dpti) and dpti_ui_link_rst (ui_clk, the ui_clk halves of
++  // the three DPTI crossings) come from dpti_link_ctrl, which takes both down
++  // together when MMCM LOCKED drops or on ui_rst_n, lets the ui_clk side drain
++  // what already crossed, and brings both up together once LOCKED is back.
++  // A MEM_WRITE cut off by a lost link latches dpti_link_fatal (any_err).
+   // ------------------------------------------------------------------------
+ 
+-  reg dpti_rst_meta;
+-  reg dpti_rst;
++  wire       clk_dpti;
++  wire       dpti_mmcm_locked;
++  wire       dpti_hold_mmcm;
++  wire [7:0] dpti_mmcm_reset_count;     // clk_sys_100
++
++  dpti_clk_gen #(
++    .CLKOUT0_PHASE (DPTI_CLKOUT0_PHASE)
++  ) u_dpti_clk_gen (
++    .clk_sys          (clk_sys_100),
++    .clkout_pad       (dpti_clkout),
++    .hold_rst         (dpti_hold_mmcm),
++    .clk_dpti         (clk_dpti),
++    .locked           (dpti_mmcm_locked),
++    .mmcm_reset_count (dpti_mmcm_reset_count)
++  );
+ 
+-  always @(posedge dpti_clkout) begin
+-    if (!ui_rst_n) begin
+-      dpti_rst_meta <= 1'b1;
+-      dpti_rst      <= 1'b1;
+-    end
+-    else begin
+-      dpti_rst_meta <= 1'b0;
+-      dpti_rst      <= dpti_rst_meta;
+-    end
++  wire       dpti_rst;
++  wire       dpti_ui_link_rst;
++  wire       dpti_link_up;
++  wire       dpti_link_fatal;
++  wire [7:0] dpti_link_drop_count;
++  wire       dpti_locked_ui;
++  wire [2:0] dpti_link_state;
++
++  dpti_link_ctrl u_dpti_link_ctrl (
++    .ui_clk            (ui_clk),
++    .ui_rst_n          (ui_rst_n),
++    .mmcm_locked       (dpti_mmcm_locked),
++    .mem_writer_busy   (hs_busy),
++    .cmd_fifo_rd_valid (dpti_fifo_rd_valid),
++    .cmd_master_idle   (dpti_axi_cmd_ready),
++    .clk_dpti          (clk_dpti),
++    .dpti_rst          (dpti_rst),
++    .ui_link_rst       (dpti_ui_link_rst),
++    .hold_mmcm         (dpti_hold_mmcm),
++    .link_up           (dpti_link_up),
++    .err_link_fatal    (dpti_link_fatal),
++    .link_drop_count   (dpti_link_drop_count),
++    .locked_ui         (dpti_locked_ui),
++    .state_o           (dpti_link_state)
++  );
++
++  // Observation only: the MMCM reset count, a clk_sys_100 counter, sampled in
++  // ui_clk.  A sample taken while it changes may be wrong by one read; it is
++  // read for whether it moves, as dpti_clk_activity is.
++  (* ASYNC_REG = "TRUE" *) reg [7:0] dpti_mmcm_resets_meta;
++  (* ASYNC_REG = "TRUE" *) reg [7:0] dpti_mmcm_resets_ui;
++
++  always @(posedge ui_clk) begin
++    dpti_mmcm_resets_meta <= dpti_mmcm_reset_count;
++    dpti_mmcm_resets_ui   <= dpti_mmcm_resets_meta;
+   end
+ 
+   // ------------------------------------------------------------------------
+   // Physical-input diagnostic state.
+   //
+-  // This state is generated entirely in dpti_clkout.  Do not sample the
++  // This state is generated entirely in clk_dpti.  Do not sample the
+   // short physical-interface events directly from ui_clk.
+   //
+-  // bit0: dpti_clkout has run after reset release
++  // bit0: clk_dpti has run after reset release
+   // bit1: input data was reported available
+   // bit2: the receiver asserted its physical read control
+   // bit3: the receiver produced a valid byte
+@@ -854,25 +915,26 @@ module systolic_dma_top #(
+   // Free-running physical-clock activity counter.
+   //
+   // Deliberately NOT reset by dpti_rst or ui_rst_n.  This is observation-only:
+-  // if dpti_clkout is reaching the FPGA, this counter must change regardless of
+-  // the state of the physical-interface reset synchronizer.
++  // if CLKOUT is reaching the FPGA and the MMCM is locked to it (clk_dpti
++  // runs), this counter must change regardless of the state of the
++  // physical-interface reset synchronizer.
+   reg [31:0] dpti_clk_activity = 32'd0;
+ 
+-  always @(posedge dpti_clkout) begin
++  always @(posedge clk_dpti) begin
+     dpti_clk_activity <= dpti_clk_activity + 32'd1;
+   end
+ 
+-  always @(posedge dpti_clkout) begin
++  always @(posedge clk_dpti) begin
+     if (dpti_rst) begin
+       dpti_phy_debug <= 32'd0;
+     end
+     else begin
+       dpti_phy_debug[0] <= 1'b1;
+ 
+-      if (!dpti_rxf_n)
++      if (dpti_dbg_rxf_avail)
+         dpti_phy_debug[1] <= 1'b1;
+ 
+-      if (!dpti_rd_n)
++      if (dpti_dbg_rd_active)
+         dpti_phy_debug[2] <= 1'b1;
+ 
+       if (dpti_byte_valid)
+@@ -932,13 +994,13 @@ module systolic_dma_top #(
+     .DEPTH  (8)
+   ) u_dpti_output_cdc (
+     .src_clk   (ui_clk),
+-    .src_rst   (!ui_rst_n),
++    .src_rst   (!ui_rst_n || dpti_ui_link_rst),
+ 
+     .src_data  (dst_wr_data),
+     .src_valid (rb_dst_wr_en),
+     .src_ready (rb_cdc_src_ready),
+ 
+-    .dst_clk   (dpti_clkout),
++    .dst_clk   (clk_dpti),
+     .dst_rst   (dpti_rst),
+ 
+     .dst_data  (rb_cdc_dst_data),
+@@ -949,7 +1011,7 @@ module systolic_dma_top #(
+   dpti_beat_to_byte #(
+     .DATA_W (AXI_DATA_W)
+   ) u_dpti_beat_to_byte (
+-    .clk        (dpti_clkout),
++    .clk        (clk_dpti),
+     .rst        (dpti_rst),
+ 
+     .beat_data  (rb_cdc_dst_data),
+@@ -961,8 +1023,119 @@ module systolic_dma_top #(
+     .byte_ready (rb_tx_byte_ready)
+   );
+ 
++  generate
++  if (DPTI_PHY_SYNC245) begin : g_sync245_phy
++
++    // ----------------------------------------------------------------------
++    // dpti_sync245_phy.  Clocked by clk_dpti like the rest of the DPTI
++    // domain: CLKOUT through dpti_clk_gen's delay-compensating MMCM, which is
++    // the alignment this PHY's IOB registers are designed for.
++    //
++    // Reset: asserted at once -- with or without a clock -- by the link reset,
++    // by ui_rst_n, and by MMCM LOCKED falling, so the pads are safe (RD#, OE#,
++    // WR# high, D released) the moment the clock can no longer be trusted,
++    // even while dpti_link_ctrl is still draining the ui_clk side.  Released
++    // after dpti_rst plus the PHY's own two-flop synchronizer, so the command
++    // frontend is out of reset before the PHY can present a byte.
++    // ----------------------------------------------------------------------
++    wire [7:0] pad_d_o;
++    wire [7:0] pad_d_t;      // 1 = high-Z
++
++    for (genvar gi = 0; gi < 8; gi = gi + 1) begin : g_pad_d
++      assign dpti_d[gi] = pad_d_t[gi] ? 1'bz : pad_d_o[gi];
++    end
++
++    // ----------------------------------------------------------------------
++    // RX pacing at the boundary to the command frontend.
++    //
++    // dpti_command_frontend hands a byte to the MEM_WRITE decoder for one
++    // more cycle after that decoder has finished (it releases OWNER_MEM on
++    // the cycle after mem_done, while the decoder is already back in
++    // S_OPCODE with byte_ready = 1).  A byte presented on that cycle is
++    // swallowed.  dpti_byte_rx could never present one there: after each
++    // consumed byte its next byte becomes valid two edges later at the
++    // earliest.  The sync245 PHY's FIFO has the next byte ready at once, and
++    // without this pacing the replay bench (tb_dpti_top_replay) loses the two
++    // bytes after every MEM_WRITE.  The pacer restores exactly the legacy
++    // minimum spacing -- after a byte is taken, the next one is held back
++    // for two cycles -- so the frontend sees no input pattern the legacy
++    // layer could not produce.  It does not fix the frontend; see the Stage 3
++    // report.
++    // ----------------------------------------------------------------------
++    wire [7:0] phy_rx_data;
++    wire       phy_rx_valid;
++    wire       phy_rx_ready;
++    reg  [1:0] rx_hold;
++
++    always @(posedge clk_dpti) begin
++      if (dpti_rst)
++        rx_hold <= 2'd0;
++      else if (dpti_byte_valid && dpti_byte_ready)
++        rx_hold <= 2'd2;
++      else if (rx_hold != 2'd0)
++        rx_hold <= rx_hold - 2'd1;
++    end
++
++    assign dpti_byte_data  = phy_rx_data;
++    assign dpti_byte_valid = phy_rx_valid && (rx_hold == 2'd0);
++    assign phy_rx_ready    = dpti_byte_ready && (rx_hold == 2'd0);
++
++    // unused in the top: the PHY's own counters and mode
++    wire [1:0]  phy_bus_mode;
++    wire        phy_err_rx_overflow;
++    wire [31:0] phy_rx_xfer_count;
++    wire [31:0] phy_tx_accept_count;
++    wire [31:0] phy_tx_reject_count;
++
++    dpti_sync245_phy u_dpti_sync245_phy (
++      .clk             (clk_dpti),
++      .arst            (dpti_rst | !ui_rst_n | !dpti_mmcm_locked),
++
++      .pad_d_i         (dpti_d),
++      .pad_d_o         (pad_d_o),
++      .pad_d_t         (pad_d_t),
++      .pad_rxf_n       (dpti_rxf_n),
++      .pad_txe_n       (dpti_txe_n),
++      .pad_rd_n        (dpti_rd_n),
++      .pad_oe_n        (dpti_oe_n),
++      .pad_wr_n        (dpti_wr_n),
++
++      .rx_data         (phy_rx_data),
++      .rx_valid        (phy_rx_valid),
++      .rx_ready        (phy_rx_ready),
++
++      .tx_data         (rb_tx_byte_data),
++      .tx_valid        (rb_tx_byte_valid),
++      .tx_ready        (rb_tx_byte_ready),
++
++      .dbg_rxf_avail   (dpti_dbg_rxf_avail),
++      .dbg_rd_active   (dpti_dbg_rd_active),
++      .bus_mode        (phy_bus_mode),
++      .err_rx_overflow (phy_err_rx_overflow),
++      .rx_xfer_count   (phy_rx_xfer_count),
++      .tx_accept_count (phy_tx_accept_count),
++      .tx_reject_count (phy_tx_reject_count)
++    );
++
++    assign dpti_tx_data = pad_d_o;
++    assign dpti_tx_oe   = 1'b0;
++    assign dpti_tx_wr_n = 1'b1;
++
++  end
++  else begin : g_legacy_phy
++
++    assign dpti_d =
++        dpti_tx_oe
++            ? dpti_tx_data
++            : 8'bz;
++
++    assign dpti_wr_n = dpti_tx_wr_n;
++
++    assign dpti_dbg_rxf_avail = !dpti_rxf_n;
++    assign dpti_dbg_rd_active = !dpti_rd_n;
++
+   dpti_byte_tx u_dpti_byte_tx (
+-    .clk         (dpti_clkout),
++    .clk         (clk_dpti),
+     .rst         (dpti_rst),
+ 
+     .byte_data   (rb_tx_byte_data),
+@@ -977,7 +1150,7 @@ module systolic_dma_top #(
+   );
+ 
+   dpti_byte_rx u_dpti_byte_rx (
+-    .dpti_clkout (dpti_clkout),
++    .dpti_clkout (clk_dpti),
+     .rst         (dpti_rst),
+ 
+     .dpti_d_in   (dpti_d),
+@@ -991,13 +1164,16 @@ module systolic_dma_top #(
+     .byte_ready  (dpti_byte_ready)
+   );
+ 
++  end
++  endgenerate
++
+   dpti_command_frontend #(
+     .ADDR_W        (8),
+     .MEM_ADDR_W    (AXI_ADDR_W),
+     .MEM_DATA_W    (AXI_DATA_W),
+     .PAYLOAD_BYTES (HOST_SLAB_BYTES)
+   ) u_dpti_command_frontend (
+-    .clk                (dpti_clkout),
++    .clk                (clk_dpti),
+     .rst                (dpti_rst),
+ 
+     .byte_data          (dpti_byte_data),
+@@ -1031,7 +1207,7 @@ module systolic_dma_top #(
+     .BURST_LEN   (16),
+     .TOTAL_BEATS (HOST_SLAB_BEATS)
+   ) u_dpti_mem_write_cdc_engine (
+-    .src_clk       (dpti_clkout),
++    .src_clk       (clk_dpti),
+     .src_rst       (dpti_rst),
+ 
+     .src_start     (dpti_mem_start),
+@@ -1042,6 +1218,7 @@ module systolic_dma_top #(
+ 
+     .ui_clk        (ui_clk),
+     .ui_rst_n      (ui_rst_n),
++    .ui_cdc_rst    (dpti_ui_link_rst),
+ 
+     .busy          (hs_busy),
+     .done          (hs_done),
+@@ -1081,7 +1258,7 @@ module systolic_dma_top #(
+     .ADDR_W(8),
+     .DEPTH (4)
+   ) u_dpti_cmd_async_fifo (
+-    .wr_clk   (dpti_clkout),
++    .wr_clk   (clk_dpti),
+     .wr_rst   (dpti_rst),
+ 
+     .wr_valid (dpti_host_cmd_valid),
+@@ -1091,7 +1268,7 @@ module systolic_dma_top #(
+     .wr_data  (dpti_host_cmd_data),
+ 
+     .rd_clk   (ui_clk),
+-    .rd_rst   (!ui_rst_n),
++    .rd_rst   (!ui_rst_n || dpti_ui_link_rst),
+ 
+     .rd_valid (dpti_fifo_rd_valid),
+     .rd_ready (dpti_fifo_rd_ready),
+@@ -2140,7 +2317,8 @@ module systolic_dma_top #(
+   wire any_err  = seed_err_align | seed_err_resp
+                 | eng_err_align  | eng_err_resp | wr_err_range
+                 | wb_err_align   | wb_err_resp  | err_w_owner
+-                | err_job_k;
++                | err_job_k
++                | dpti_link_fatal;   // a MEM_WRITE cut off by a lost DPTI link
+ 
+   // ---- MIG ----------------------------------------------------------------
+   mig_7series_0 u_mig_7series_0 (
+@@ -2177,6 +2355,20 @@ module systolic_dma_top #(
+     .sys_clk_i (clk_sys_100), .clk_ref_i (clk_ref_200), .sys_rst (sys_rst_n)
+   );
+ 
++  // DPTI status for probe_in18, one register so the probe keeps one net name
++  // (dma_top_build.tcl 'read' looks it up by that name):
++  //   [4:0]   dpti_phy_debug (clk_dpti, sticky)   [7:5]  0
++  //   [8]     MMCM LOCKED (ui_clk)                [9]    link up
++  //   [10]    link fatal (sticky)                 [13:11] dpti_link_ctrl state
++  //   [15:14] 0                                   [23:16] MMCM resets issued
++  //   [31:24] link drops
++  reg [31:0] dpti_status_word;
++
++  always @(posedge ui_clk)
++    dpti_status_word <= { dpti_link_drop_count, dpti_mmcm_resets_ui, 2'd0,
++                          dpti_link_state, dpti_link_fatal, dpti_link_up,
++                          dpti_locked_ui, 3'd0, dpti_phy_debug_sync[4:0] };
++
+   // ---- JTAG readout -------------------------------------------------------
+   // SEVENTEEN probes in, ONE out: 3b's five (four 32-bit values plus an 8-bit
+   // flag word), the nine operand-path counters, and the three the invocation
+@@ -2214,7 +2406,7 @@ module systolic_dma_top #(
+     .probe_in15 (cyc_total),
+     .probe_in16 ({16'd0, folds_done, 4'd0, n_inv}),
+     .probe_in17 (external_debug_sticky),
+-    .probe_in18 (dpti_phy_debug_sync),
++    .probe_in18 (dpti_status_word),
+     .probe_in19 (dpti_clk_activity_sync),
+     .probe_out0 (n_inv_probe),
+     .probe_out1 (rerun_probe)
+diff --git a/rtl/multi_200t/tile_pipelined/dma/tb/run_cost_phases.sh b/rtl/multi_200t/tile_pipelined/dma/tb/run_cost_phases.sh
+index a42f157..eec878b 100644
+--- a/rtl/multi_200t/tile_pipelined/dma/tb/run_cost_phases.sh
++++ b/rtl/multi_200t/tile_pipelined/dma/tb/run_cost_phases.sh
+@@ -56,6 +56,10 @@ verilator --binary -Wno-fatal -Werror-USERERROR --timing --public-flat-rw -O2 \
+     "$DMA/systolic_accel_context.sv" \
+     "$DMA/dpti_host_rx.sv" \
+     "$DMA/dpti_byte_tx.sv" \
++    "$DMA/dpti_sync245_phy.sv" \
++    "$DMA/dpti_sync245_fifo.sv" \
++    "$DMA/dpti_clk_gen.sv" \
++    "$DMA/dpti_link_ctrl.sv" \
+     "$DMA/dpti_write32_decoder.sv" \
+     "$DMA/dpti_axi4lite_master.sv" \
+     "$DMA/dpti_byte_rx.sv" \
+diff --git a/rtl/multi_200t/tile_pipelined/dma/tb/run_kmax_elab.sh b/rtl/multi_200t/tile_pipelined/dma/tb/run_kmax_elab.sh
+index e21ba04..cf4b099 100755
+--- a/rtl/multi_200t/tile_pipelined/dma/tb/run_kmax_elab.sh
++++ b/rtl/multi_200t/tile_pipelined/dma/tb/run_kmax_elab.sh
+@@ -30,6 +30,8 @@ SRCS=(
+   "$DMA/dpti_host_rx.sv" "$DMA/dpti_byte_rx.sv" "$DMA/dpti_write32_decoder.sv"
+   "$DMA/dpti_mem_write_decoder.sv" "$DMA/dpti_command_frontend.sv" "$DMA/dpti_async_fifo.sv"
+   "$DMA/dpti_output_cdc.sv" "$DMA/dpti_beat_to_byte.sv" "$DMA/dpti_byte_tx.sv"
++  "$DMA/dpti_sync245_phy.sv" "$DMA/dpti_sync245_fifo.sv"
++  "$DMA/dpti_clk_gen.sv" "$DMA/dpti_link_ctrl.sv"
+   "$DMA/dpti_mem_write_cdc.sv" "$DMA/dpti_mem_write_engine.sv" "$DMA/dpti_mem_write_cdc_engine.sv"
+   "$DMA/dpti_cmd_async_fifo.sv" "$DMA/dpti_axi4lite_master.sv" "$DMA/axi4lite_dpti_bridge.sv"
+   "$DMA/dpti_descriptor_bridge.sv" "$ROOT/scheduler/systolic_job_ingress.sv"
+diff --git a/rtl/multi_200t/tile_pipelined/dma/tb/run_kmax_sim.sh b/rtl/multi_200t/tile_pipelined/dma/tb/run_kmax_sim.sh
+index 7688a22..a7fe129 100755
+--- a/rtl/multi_200t/tile_pipelined/dma/tb/run_kmax_sim.sh
++++ b/rtl/multi_200t/tile_pipelined/dma/tb/run_kmax_sim.sh
+@@ -66,6 +66,10 @@ verilator --binary -Wno-fatal -Werror-USERERROR --timing --public-flat-rw -O2 \
+     "$DMA/systolic_accel_context.sv" \
+     "$DMA/dpti_host_rx.sv" \
+     "$DMA/dpti_byte_tx.sv" \
++    "$DMA/dpti_sync245_phy.sv" \
++    "$DMA/dpti_sync245_fifo.sv" \
++    "$DMA/dpti_clk_gen.sv" \
++    "$DMA/dpti_link_ctrl.sv" \
+     "$DMA/dpti_write32_decoder.sv" \
+     "$DMA/dpti_axi4lite_master.sv" \
+     "$DMA/dpti_byte_rx.sv" \
+diff --git a/rtl/multi_200t/tile_pipelined/dma/tb/run_top_sim.sh b/rtl/multi_200t/tile_pipelined/dma/tb/run_top_sim.sh
+index 705ced1..6a3b762 100755
+--- a/rtl/multi_200t/tile_pipelined/dma/tb/run_top_sim.sh
++++ b/rtl/multi_200t/tile_pipelined/dma/tb/run_top_sim.sh
+@@ -101,6 +101,10 @@ verilator --binary -Wno-fatal --timing --public-flat-rw $GEN \
+     "$DMA/systolic_accel_context.sv" \
+     "$DMA/dpti_host_rx.sv" \
+     "$DMA/dpti_byte_tx.sv" \
++    "$DMA/dpti_sync245_phy.sv" \
++    "$DMA/dpti_sync245_fifo.sv" \
++    "$DMA/dpti_clk_gen.sv" \
++    "$DMA/dpti_link_ctrl.sv" \
+     "$DMA/dpti_write32_decoder.sv" \
+     "$DMA/dpti_axi4lite_master.sv" \
+     "$DMA/dpti_byte_rx.sv" \
+diff --git a/rtl/multi_200t/tile_pipelined/dma/tb/xil_stubs.sv b/rtl/multi_200t/tile_pipelined/dma/tb/xil_stubs.sv
+index 8c04482..930a0a9 100644
+--- a/rtl/multi_200t/tile_pipelined/dma/tb/xil_stubs.sv
++++ b/rtl/multi_200t/tile_pipelined/dma/tb/xil_stubs.sv
+@@ -38,6 +38,61 @@ module MMCME2_BASE #(
+   assign LOCKED   = 1'b1;
+ endmodule
+ 
++// dpti_clk_gen's MMCM.  CLKOUT0 and CLKFBOUT are CLKIN1 itself (zero-delay
++// compensation, phase 0 -- the bench's +OFFS models whatever the board adds),
++// held low while RST is high.  Unlike the MMCME2_BASE stub above, LOCKED is
++// not constant: it rises LOCK_EDGES CLKIN1 edges after RST falls, and falls --
++// with CLKINSTOPPED rising -- when RST rises or CLKIN1 has had no rising edge
++// for 3 input periods, so a bench that stops CLKOUT exercises the design's
++// lock-loss handling.  The real MMCM's free-running VCO after CLKIN stops is
++// NOT modelled here (the output simply stops); tb/run_dpti_clk_xsim.sh runs
++// dpti_clk_gen against Xilinx's own MMCME2_ADV model for that.
++module MMCME2_ADV #(
++  parameter BANDWIDTH = "OPTIMIZED", parameter COMPENSATION = "ZHOLD",
++  parameter real CLKIN1_PERIOD = 10.0, parameter integer DIVCLK_DIVIDE = 1,
++  parameter real CLKFBOUT_MULT_F = 5.0, parameter real CLKFBOUT_PHASE = 0.0,
++  parameter real CLKOUT0_DIVIDE_F = 1.0, parameter real CLKOUT0_DUTY_CYCLE = 0.5,
++  parameter real CLKOUT0_PHASE = 0.0, parameter real REF_JITTER1 = 0.01,
++  parameter STARTUP_WAIT = "FALSE"
++) (
++  input  wire CLKIN1, input wire CLKIN2, input wire CLKINSEL, input wire CLKFBIN,
++  output wire CLKFBOUT, output wire CLKFBOUTB,
++  output wire CLKOUT0, output wire CLKOUT0B, output wire CLKOUT1, output wire CLKOUT1B,
++  output wire CLKOUT2, output wire CLKOUT2B, output wire CLKOUT3, output wire CLKOUT3B,
++  output wire CLKOUT4, output wire CLKOUT5, output wire CLKOUT6,
++  input  wire [6:0] DADDR, input wire DCLK, input wire DEN, input wire [15:0] DI,
++  output wire [15:0] DO, output wire DRDY, input wire DWE,
++  input  wire PSCLK, input wire PSEN, input wire PSINCDEC, output wire PSDONE,
++  output wire LOCKED, output wire CLKINSTOPPED, output wire CLKFBSTOPPED,
++  input  wire PWRDWN, input wire RST
++);
++  localparam integer LOCK_EDGES = 32;
++  integer  n_edges   = 0;
++  realtime last_edge = 0.0;
++  logic    stop_det  = 1'b0;
++
++  assign CLKOUT0      = CLKIN1 & !RST;
++  assign CLKFBOUT     = CLKIN1 & !RST;
++  assign LOCKED       = (n_edges >= LOCK_EDGES);
++  assign CLKINSTOPPED = stop_det;
++  assign {CLKFBOUTB, CLKOUT0B, CLKOUT1, CLKOUT1B, CLKOUT2, CLKOUT2B,
++          CLKOUT3, CLKOUT3B, CLKOUT4, CLKOUT5, CLKOUT6} = 11'd0;
++  assign DO = 16'd0;
++  assign {DRDY, PSDONE, CLKFBSTOPPED} = 3'b000;
++
++  always @(posedge CLKIN1) last_edge = $realtime;
++
++  initial forever begin
++    #(CLKIN1_PERIOD / 2.0);
++    stop_det = ($realtime - last_edge) > 3.0 * CLKIN1_PERIOD;
++  end
++
++  always @(posedge CLKIN1 or posedge RST or posedge stop_det) begin
++    if (RST || stop_det)            n_edges <= 0;
++    else if (n_edges < LOCK_EDGES)  n_edges <= n_edges + 1;
++  end
++endmodule
++
+ module vio_0 (
+   input wire clk,
+   input wire [31:0] probe_in0,  input wire [31:0] probe_in1,
+diff --git a/runtime/dpti_ftdi.cpp b/runtime/dpti_ftdi.cpp
+index a1d92fb..9c7a24d 100644
+--- a/runtime/dpti_ftdi.cpp
++++ b/runtime/dpti_ftdi.cpp
+@@ -58,7 +58,13 @@ static int write_all(
+         if (rc < 0) {
+             std::fprintf(
+                 stderr,
+-                "[DPTI FTDI] write failed: %s\n",
++                "[DPTI FTDI] write failed: "
++                "requested=%d transferred=%d remaining=%d rc=%d "
++                "error=%s\n",
++                len,
++                off,
++                len - off,
++                rc,
+                 ftdi_get_error_string(ftdi));
+             return -1;
+         }
+@@ -66,7 +72,11 @@ static int write_all(
+         if (rc == 0) {
+             std::fprintf(
+                 stderr,
+-                "[DPTI FTDI] write returned 0\n");
++                "[DPTI FTDI] write returned 0: "
++                "requested=%d transferred=%d remaining=%d\n",
++                len,
++                off,
++                len - off);
+             return -1;
+         }
+ 
+diff --git a/test/e2e/cosim/build.sh b/test/e2e/cosim/build.sh
+index d99dba9..8972c1a 100644
+--- a/test/e2e/cosim/build.sh
++++ b/test/e2e/cosim/build.sh
+@@ -150,6 +150,13 @@ RTL_SRCS+=(
+     "$T/scheduler/systolic_hw_scheduler.sv"
+     "$T/scheduler/systolic_hw_scheduler_adapter.sv"
+ )
++# The registered FT2232H PHY (systolic_dma_top DPTI_PHY_SYNC245) exists only
++# in RTL after 29f3209, and the MMCM clock / link reset (dpti_clk_gen,
++# dpti_link_ctrl) only after it; older revisions build without them.
++for f in "$D/dpti_sync245_phy.sv" "$D/dpti_sync245_fifo.sv" \
++         "$D/dpti_clk_gen.sv" "$D/dpti_link_ctrl.sv"; do
++    [ -f "$f" ] && RTL_SRCS+=("$f")
++done
+ STANDINS=(
+     "$D/tb/xil_stubs.sv"
+     "$D/tb/mig_axi_model.sv"

@@ -53,6 +53,12 @@ void registerSystolicMaterializeSchedulePass();
 std::unique_ptr<Pass> createAffineMatmulToSystolicPass();
 void registerAffineMatmulToSystolicPass();
 
+/// --systolic-lower-from-records (LowerFromRecords.cpp): each loop nest lowered from its
+/// verified record in nest-records, and from nothing else. The backend's own pass: no
+/// recognizer of this project is run or linked.
+std::unique_ptr<Pass> createLowerFromRecordsPass();
+void registerLowerFromRecordsPass();
+
 /// --systolic-declare-fpga-fleet: the systolic.device ops of the 1x8x8 + 3x4x4
 /// bitstream (Systolic/FpgaFleet.h), for input that declares no target.
 void registerDeclareFpgaFleetPass();
@@ -149,7 +155,13 @@ void registerSystolicPipelines();
 /// Dialects and bufferization external models the pipeline needs.
 void registerSystolicPipelineDialects(DialectRegistry &registry);
 
+/// The backend's passes (MLIRSystolicTransforms): everything but the recognizer of affine
+/// GEMM nests and the paths built on it.
 void registerSystolicPasses();
+
+/// The legacy frontend's passes (MLIRSystolicLegacyFrontend): --affine-matmul-to-systolic,
+/// --test-affine-matmul-discovery and --test-integer-lattice.
+void registerSystolicLegacyFrontendPasses();
 
 } // namespace systolic
 } // namespace mlir

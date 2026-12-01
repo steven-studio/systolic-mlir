@@ -1,0 +1,22 @@
+ M rtl/multi_200t/tile_pipelined/dma/dma_top_build.tcl
+ M rtl/multi_200t/tile_pipelined/dma/dpti_mem_write_cdc_engine.sv
+ M rtl/multi_200t/tile_pipelined/dma/dpti_sync245_phy.sv
+ M rtl/multi_200t/tile_pipelined/dma/nexys_video_dma_top.xdc
+ M rtl/multi_200t/tile_pipelined/dma/systolic_dma_top.sv
+ M rtl/multi_200t/tile_pipelined/dma/tb/run_cost_phases.sh
+ M rtl/multi_200t/tile_pipelined/dma/tb/run_kmax_elab.sh
+ M rtl/multi_200t/tile_pipelined/dma/tb/run_kmax_sim.sh
+ M rtl/multi_200t/tile_pipelined/dma/tb/run_top_sim.sh
+ M rtl/multi_200t/tile_pipelined/dma/tb/xil_stubs.sv
+ M runtime/dpti_ftdi.cpp
+ M test/e2e/cosim/build.sh
+?? build_recovery/
+?? rtl/multi_200t/heterogeneous_fleet/
+?? rtl/multi_200t/tile_pipelined/dma/dpti_clk_gen.sv
+?? rtl/multi_200t/tile_pipelined/dma/dpti_link_ctrl.sv
+?? rtl/multi_200t/tile_pipelined/dma/nexys_video_dpti_timing.xdc
+?? rtl/multi_200t/tile_pipelined/dma/tb/run_dpti_clk_xsim.sh
+?? rtl/multi_200t/tile_pipelined/dma/tb/run_dpti_top_replay.sh
+?? rtl/multi_200t/tile_pipelined/dma/tb/tb_dpti_clk_link.sv
+?? rtl/multi_200t/tile_pipelined/dma/tb/tb_dpti_top_replay.sv
+?? transport.ftdi

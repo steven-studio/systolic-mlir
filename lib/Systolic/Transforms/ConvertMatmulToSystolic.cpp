@@ -125,10 +125,8 @@ void mlir::systolic::registerSystolicPasses() {
   registerSystolicTileMatmulPass();
   registerSystolicBinarySearchTileMatmulPass();
   registerSystolicMaterializeSchedulePass();
-  registerAffineMatmulToSystolicPass();
+  registerLowerFromRecordsPass();
   registerDeclareFpgaFleetPass();
   registerSystolicScheduleOverlapPass();
-  registerTestAffineMatmulDiscoveryPass();
-  registerTestIntegerLatticePass();
   registerSystolicPipelines();
 }

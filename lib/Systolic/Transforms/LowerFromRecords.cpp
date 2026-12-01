@@ -1,0 +1,124 @@
+//===- LowerFromRecords.cpp - --systolic-lower-from-records ----------------===//
+//
+// The pass of the backend that reads verified records and nothing else: every outermost
+// loop of the module is lowered to systolic.matmul_tile from its record in nest-records
+// (Systolic/RecordDrivenLowering.h), or left as it is with the reason. The records are
+// written outside this project (`gemm-opt`, whose `--target=systolic` names this pass's
+// input, or generalized-gemm-nest-report); which nest is a GEMM is theirs to say and to
+// prove. What stays here is what a lowering owes whatever told it so: the record's own
+// checks and its binding to the nest in front of it, the nest's own index arithmetic against
+// the record's views, the alias gate, the floating-point policy, and the exact partition of
+// the plan's tiles.
+//
+// This file and the ones it calls do not depend on the affine recognizer
+// (Systolic/AffineMatmulAnalysis.h) or on the paths built on it; the pass is registered by
+// the backend's library, which links without the legacy frontend
+// (test/Systolic/architecture_layering.mlir, tools/systolic-backend-link).
+//
+//===----------------------------------------------------------------------===//
+
+#include "Systolic/NestRecordLowering.h"
+#include "Systolic/Passes.h"
+#include "Systolic/RecordDrivenLowering.h"
+#include "Systolic/SystolicDialect.h"
+
+#include "mlir/Dialect/Affine/IR/AffineOps.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Bufferization/IR/Bufferization.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Pass/Pass.h"
+
+using namespace mlir;
+using namespace mlir::systolic;
+
+namespace {
+
+struct LowerFromRecordsPass : public PassWrapper<LowerFromRecordsPass, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LowerFromRecordsPass)
+
+  LowerFromRecordsPass() = default;
+  LowerFromRecordsPass(const LowerFromRecordsPass &other) : PassWrapper(other) {}
+
+  StringRef getArgument() const final { return "systolic-lower-from-records"; }
+  StringRef getDescription() const final {
+    return "Lower each loop nest that has a verified record of a GEMM (nest-records) over the "
+           "systolic.device fleet to scheduled systolic.matmul_tile regions, from the record "
+           "alone: no recognizer of this project is run";
+  }
+
+  Option<std::string> nestRecords{
+      *this, "nest-records",
+      llvm::cl::desc("The file of records of the module's loop nests (format "
+                     "generalized-gemm-nest/2), as gemm-opt writes it. Required. A nest is "
+                     "lowered only where its record is about this nest of this input (its "
+                     "binding), complete and verified, and the nest's own checks pass"),
+      llvm::cl::init("")};
+  Option<int64_t> recordTableBudget{
+      *this, "record-table-budget",
+      llvm::cl::desc("The most iterations a nest's domain may have for the tables of its "
+                     "addresses to be built at compile time"),
+      llvm::cl::init(mlir::systolic::kDefaultRecordTableBudget)};
+  // The options below are --affine-matmul-to-systolic's, under its names and with its
+  // defaults: the same lowering reads them.
+  Option<bool> assumeNoAlias{
+      *this, "assume-no-alias",
+      llvm::cl::desc("Assume that A and B never overlap C. Without it, the operands must be "
+                     "provably disjoint: distinct allocations, or llvm.noalias (C restrict) "
+                     "arguments"),
+      llvm::cl::init(false)};
+  Option<bool> allowFpReassociation{
+      *this, "allow-fp-reassociation",
+      llvm::cl::desc("Permit reassociating the floating-point accumulation. Without it only "
+                     "nests whose accumulation carries the `reassoc` fast-math flag are lowered"),
+      llvm::cl::init(false)};
+  Option<double> sharedReadBytesPerCycle{
+      *this, "shared-read-bytes-per-cycle",
+      llvm::cl::desc("Operand-read bandwidth all accelerators share, bytes per cycle (0: every "
+                     "accelerator fills independently)"),
+      llvm::cl::init(0.0)};
+  Option<std::string> costModel{*this, "cost-model",
+                                llvm::cl::desc("Cost model of the search: v2 (default) or v1"),
+                                llvm::cl::init("v2")};
+  Option<std::string> operandPath{
+      *this, "operand-path",
+      llvm::cl::desc("Cost model v2: the bitstream's operand path, v1 (default) or v2"),
+      llvm::cl::init("v1")};
+  Option<bool> report{*this, "report",
+                      llvm::cl::desc("Emit a remark per lowered GEMM with its partition and predicted "
+                                     "makespan, and per nest that is left with the reason"),
+                      llvm::cl::init(false)};
+
+  void getDependentDialects(DialectRegistry &registry) const override {
+    registry.insert<affine::AffineDialect, arith::ArithDialect, bufferization::BufferizationDialect,
+                    scf::SCFDialect, tensor::TensorDialect, memref::MemRefDialect, SystolicDialect>();
+  }
+
+  void runOnOperation() override {
+    if (nestRecords.empty()) {
+      getOperation().emitError() << "systolic-lower-from-records: nest-records names the file of "
+                                    "records, and none is given";
+      signalPassFailure();
+      return;
+    }
+    RecordDrivenOptions options;
+    options.recordTableBudget = recordTableBudget;
+    options.assumeNoAlias = assumeNoAlias;
+    options.allowFpReassociation = allowFpReassociation;
+    options.sharedReadBytesPerCycle = sharedReadBytesPerCycle;
+    options.costModel = costModel.getValue();
+    options.operandPath = operandPath.getValue();
+    options.report = report;
+    if (failed(runLowerFromRecords(getOperation(), nestRecords.getValue(), options)))
+      signalPassFailure();
+  }
+};
+
+} // namespace
+
+std::unique_ptr<Pass> mlir::systolic::createLowerFromRecordsPass() {
+  return std::make_unique<LowerFromRecordsPass>();
+}
+
+void mlir::systolic::registerLowerFromRecordsPass() { PassRegistration<LowerFromRecordsPass>(); }
