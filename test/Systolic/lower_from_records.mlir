@@ -40,7 +40,9 @@
 // A record is used only for the nest it is about, and only when it is verified. What is
 // refused is refused in the record's or the nest's own words, and the nest is left as it is.
 // RUN: systolic-opt %S/nest_records_belts.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_belts.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=BELTS
-// BELTS: remark: GEMM not lowered from its record: nest 0 of batched: the record's status is VERIFIED_NOT_MAPPED: the family has a batch coordinate (axis P), and batches are not mapped
+// A batched GEMM, not mapped only for its batch coordinate, is lowered inside its batch loop
+// (lower_from_records_batched.mlir).
+// BELTS: remark: GEMM 16x8x12 of nest 0 of batched lowered from its record as 5 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic){{.*}}, batched: 2 batch iteration(s) of 1 batch loop(s)
 // BELTS: remark: GEMM not lowered from its record: nest 0 of assigned: the record's status is NO_GEMM
 // BELTS: remark: GEMM not lowered from its record: nest 0 of twoloops: the record's status is VERIFIED_NOT_MAPPED
 // BELTS: remark: GEMM not lowered from its record: nest 0 of stepped: the record's status is VERIFIED_NOT_MAPPED

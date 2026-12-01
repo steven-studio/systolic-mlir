@@ -146,7 +146,17 @@ struct RecordAtNest {
   // three loops, I, J and K empty), its fold verified at the symbolic tier over a domain
   // verified exact and of unit multiplicity. Only the product scatter-add takes it.
   bool pointwise = false;
+  // With unmappedViews: the record is VERIFIED_NOT_MAPPED and its every refusal says only that
+  // the family has a batch coordinate (axis P) or that a view reads it. Its I, J and K are one
+  // level each and Theorem 13 holds at SYMBOLIC with logical tier SYMBOLIC, as for a box; the
+  // lowering then keeps the batch loops and lowers the GEMM of each of their iterations.
+  bool batched = false;
 };
+
+/// Whether a refusal of a record says only that the family has a batch coordinate (axis P),
+/// or that a dimension of a view reads a level of it. A record that is VERIFIED_NOT_MAPPED
+/// for such refusals alone is the one the lowering of a batched GEMM reads (`batched`).
+bool isBatchRefusal(StringRef text);
 
 /// The record of the nest whose outermost loop is `anchor`, and the checks of the record by
 /// itself: `anchor` is an outermost loop of its function as the pass received it, with a

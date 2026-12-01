@@ -181,6 +181,10 @@ struct RecordDriven : RecordDrivenOptions {
           continue;
         }
         for (auto [dim, dd] : llvm::enumerate(d.dimensions)) {
+          if (dd.role < 0) {
+            o.offsets[dim] = dd.offset; // no role: one index, plus the batch terms
+            continue;
+          }
           o.roleDim[dd.role] = dim;
           o.offsets[dim] = dd.offset;
           o.sizes[dim] = shapeOf[x][dd.role];
@@ -188,9 +192,25 @@ struct RecordDriven : RecordDrivenOptions {
         }
         o.shape = shapeOf[x];
       }
+      // A batched GEMM: its batch loops again, around the tiles; an operand that reads a
+      // batch loop's counter is viewed at its own slice in every iteration.
+      SmallVector<std::pair<int64_t, int64_t>, 2> batchBounds;
+      SmallVector<unsigned, 2> batchLoops;
+      for (const RecordDrivenGemm::BatchLoop &loop : g.batchLoops) {
+        batchLoops.push_back(batchBounds.size());
+        batchBounds.push_back({loop.lower, loop.upper});
+      }
+      SmallVector<Value, 2> batchIVs = emitBatchLoops(builder, loc, batchBounds);
+      for (unsigned x = 0; x < 3; ++x) {
+        if (operand[x].explicitView)
+          operand[x].elementBatchCoefficients.assign(g.operands[x].elementBatchCoefficients.begin(),
+                                                     g.operands[x].elementBatchCoefficients.end());
+        for (const SmallVector<int64_t, 2> &terms : g.operands[x].batchCoefficients)
+          operand[x].batchCoefficients.push_back(SmallVector<int64_t>(terms.begin(), terms.end()));
+      }
       llvm::DenseMap<AffineMap, Value> applies;
       auto view = [&](const LogicalOperand &o) -> Value {
-        return materializeOperandView(builder, loc, o, {}, {}, applies);
+        return materializeOperandView(builder, loc, o, batchIVs, batchLoops, applies);
       };
       const bool sharedInput = operand[0].sameView(operand[1]);
       Value aTensor = asTensor(view(operand[0]), operand[0].shape, /*writable=*/false);
@@ -228,6 +248,10 @@ struct RecordDriven : RecordDrivenOptions {
                << " accelerator(s): makespan = " << plan->optimization.makespan
                << " cycles (read + compute + write), " << plan->blocks.size()
                << " output block(s)";
+      // The tiles run once per iteration of the batch loops; the driver reads the count.
+      if (!g.batchLoops.empty())
+        remark << ", batched: " << g.batchTrips << " batch iteration(s) of " << g.batchLoops.size()
+               << " batch loop(s); the enclosing loops run it " << g.batchTrips << " time(s)";
     }
     anchor->erase();
     return success();

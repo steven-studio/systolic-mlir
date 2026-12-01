@@ -121,9 +121,25 @@ struct DrivenOperand {
     std::array<int64_t, 2> modCoefficient{0, 0};
   };
   llvm::SmallVector<DrivenGather, 2> pack;
+  /// A batched GEMM, with an explicit view: per batch loop, what one step of its counter adds
+  /// to the element offset.
+  llvm::SmallVector<int64_t, 2> elementBatchCoefficients;
+  /// A batched GEMM, with a view by `dimensions`: per dimension of `memref`, per batch loop,
+  /// what one step of its counter adds to the dimension's index. A dimension of role -1 holds
+  /// no role: it is read at `offset` plus these terms.
+  llvm::SmallVector<llvm::SmallVector<int64_t, 2>, 3> batchCoefficients;
 };
 
 struct RecordDrivenGemm {
+  /// A batched GEMM (the record's axis P): the nest's outermost loops, which the lowering
+  /// emits again around the tiles, in their order and with their bounds, so that each of
+  /// their iterations runs the GEMM on its own slice of every operand
+  /// (DrivenOperand::elementBatchCoefficients). Empty: no batch.
+  struct BatchLoop {
+    int64_t lower = 0, upper = 0;
+  };
+  llvm::SmallVector<BatchLoop, 2> batchLoops;
+  int64_t batchTrips = 1; // the iterations of the batch loops together
   Operation *anchor = nullptr; // the nest's outermost loop
   int64_t M = 0, N = 0, K = 0;
   bool tables = false;

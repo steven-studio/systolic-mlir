@@ -183,6 +183,13 @@ Value materializeOperandView(OpBuilder &builder, Location loc,
                              ArrayRef<unsigned> batchLoops,
                              llvm::DenseMap<AffineMap, Value> &applies);
 
+/// The batch loops of a batched GEMM, emitted at `builder`: one affine.for of step 1 per
+/// (lower, upper) of `bounds`, each inside the one before. Leaves `builder` at the start of
+/// the innermost body and returns the loops' counters, outermost first: what
+/// materializeOperandView takes as `batchIVs`, with `batchLoops` 0, 1, ....
+SmallVector<Value, 2> emitBatchLoops(OpBuilder &builder, Location loc,
+                                     ArrayRef<std::pair<int64_t, int64_t>> bounds);
+
 /// The partition of the M x N x K GEMM at `anchor` into tiles. With a fleet: the hardware
 /// plan (planSystolicMatmul: the decomposition over the fleet, K-folded and scheduled, by
 /// the cost model `costModel` and the operand path `operandPath`, each "v1" or "v2", and the

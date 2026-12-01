@@ -78,6 +78,24 @@ std::vector<std::string> flagNames(arith::FastMathFlags flags) {
 
 namespace mlir::systolic {
 
+bool isBatchRefusal(StringRef text) {
+  if (text == "the family has a batch coordinate (axis P), and batches are not mapped")
+    return true;
+  // "dimension D of the view of X reads level L (axis P), which is no role of X"
+  StringRef rest = text;
+  if (!rest.consume_front("dimension "))
+    return false;
+  rest = rest.drop_while(llvm::isDigit);
+  if (!rest.consume_front(" of the view of ") || rest.empty() || !StringRef("ABC").contains(rest.front()))
+    return false;
+  const char operand = rest.front();
+  rest = rest.drop_front();
+  if (!rest.consume_front(" reads level "))
+    return false;
+  rest = rest.drop_while(llvm::isDigit);
+  return rest == (StringRef(" (axis P), which is no role of ") + StringRef(&operand, 1)).str();
+}
+
 FailureOr<NestRecordFile> NestRecordFile::load(StringRef path, std::string &error) {
   llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buffer = llvm::MemoryBuffer::getFile(path, /*IsText=*/true);
   if (!buffer) {
@@ -364,7 +382,25 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
     if (!viewsUnmapped)
       outputMayCollide = outputGathered = pointwise = false;
   }
-  if (*status != "VERIFIED" && !viewsUnmapped) {
+  // A batched GEMM: not mapped only for its batch coordinate. One level each for I, J and K
+  // and at least one for P; the views keep their closed forms, so this is no viewsUnmapped.
+  bool batched = false;
+  if (unmappedViews && !viewsUnmapped && *status == "VERIFIED_NOT_MAPPED" && !refusals->empty()) {
+    batched = true;
+    for (const json::Value &value : *refusals) {
+      std::optional<StringRef> text = value.getAsString();
+      batched = batched && text && isBatchRefusal(*text);
+    }
+    const json::Object *g = record->getObject("gemm");
+    const json::Object *ax = g ? g->getObject("axes") : nullptr;
+    const json::Array *p = ax ? ax->getArray("P") : nullptr;
+    batched = batched && p && !p->empty();
+    for (const char *name : {"I", "J", "K"}) {
+      const json::Array *list = ax ? ax->getArray(name) : nullptr;
+      batched = batched && list && list->size() == 1;
+    }
+  }
+  if (*status != "VERIFIED" && !viewsUnmapped && !batched) {
     std::string first;
     if (!refusals->empty())
       if (std::optional<StringRef> text = (*refusals)[0].getAsString())
@@ -373,7 +409,7 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   }
   if (!*orderedFold)
     return refuse("the record does not verify the ordered fold");
-  if (!refusals->empty() && !viewsUnmapped)
+  if (!refusals->empty() && !viewsUnmapped && !batched)
     return refuse("the record has refusals");
   if (!scope->empty())
     return refuse("the record's claims hold for a range of arguments only, and the lowering is for every value");
@@ -412,7 +448,7 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
     return refuse("");
   if (*otherWrites != 0)
     return refuse("the record says the nest writes memory outside the multiply-accumulate");
-  if ((!*box && !(pointwise && viewsUnmapped)) || *guard != "true")
+  if ((!*box && !(pointwise && viewsUnmapped) && !batched) || *guard != "true")
     return refuse("the record's domain is no box");
 
   out.usable = true;
@@ -428,6 +464,7 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   out.outputMayCollide = outputMayCollide;
   out.outputGathered = outputGathered;
   out.pointwise = pointwise && viewsUnmapped;
+  out.batched = batched;
   return out;
 }
 

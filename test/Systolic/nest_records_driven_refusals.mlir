@@ -6,15 +6,17 @@
 // refused nest stays as it is.
 //
 // The research tool's own records: the lowering's alias gate (no llvm.noalias), the status
-// of the records the research does not verify, an explicit view that runs backwards,
-// binary64; and a permutation (5 i) mod 16 of A's rows, which the tables lower, and the
-// scf.for nest, which the formulas lower (nest_records_scf.mlir has the scf.for cases).
+// of the records the research does not verify, binary64; and a permutation (5 i) mod 16 of
+// A's rows, which the tables lower, the scf.for nest, which the formulas lower
+// (nest_records_scf.mlir has the scf.for cases), and an explicit view that runs backwards
+// along I, which was refused until a coordinate could be counted the other way
+// (lower_from_records_once.mlir; test/SystolicCC/records_only_reversed.c runs such nests).
 // RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_driven_refusals.json record-driven=true report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=HONEST
 // HONEST: remark: GEMM not lowered from its record: nest 0 of noalias_missing: A may overlap C; declare the arguments llvm.noalias (C restrict) or pass assume-no-alias
 // HONEST: remark: GEMM not lowered from its record: nest 0 of stepped: the record's status is VERIFIED_NOT_MAPPED
 // HONEST: remark: GEMM 16x8x12 of nest 0 of scf lowered from its record as 5 exact region(s) (formulas:
 // HONEST: remark: GEMM 16x8x12 of nest 0 of permuted_formulas lowered from its record as 5 exact region(s) (tables:
-// HONEST: remark: GEMM not lowered from its record: nest 0 of backwards: the view of A has the element stride -12 along I, and an explicit view takes positive strides
+// HONEST: remark: GEMM 16x8x12 of nest 0 of backwards lowered from its record as 5 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic; I counted downward)
 // HONEST: remark: GEMM not lowered from its record: nest 0 of in_f64: the update is not in f32, the device's binary32
 //
 // A record with @formulas' verified content on the nest's own binding (transplant): every
@@ -522,7 +524,8 @@ func.func @not_a_role(%a: memref<16x20xf32>, %b: memref<12x8xf32>, %c: memref<16
   }
   return
 }
-// A flat at 12 (15 - i) + k: a view that runs backwards, with a negative element stride.
+// A flat at 12 (15 - i) + k: a view that runs backwards, with a negative element stride
+// along I. With I counted downward A's stride is 12 and C's rows are read from the last.
 func.func @backwards(%a: memref<192xf32>, %b: memref<12x8xf32>, %c: memref<16x8xf32> {llvm.noalias}) {
   affine.for %i = 0 to 16 {
     affine.for %j = 0 to 8 {
