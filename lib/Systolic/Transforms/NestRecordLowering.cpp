@@ -46,15 +46,16 @@ struct Form {
   std::array<int64_t, 3> coefficient{0, 0, 0};
   // Of the counters of the batch loops around the band, outermost first (a batched GEMM).
   std::array<int64_t, 2> outer{0, 0};
-  // A coordinate counted over two loops (y = inner extent * first + second): `coefficient` is
-  // then of the first loop's counter and `minor` of the second's, until the two are read as
-  // one coordinate (mergeSplit), after which `minor` is zero as it is everywhere else.
-  std::array<int64_t, 3> minor{0, 0, 0};
+  // A coordinate counted over several loops, its digits (two loops: y = extent of the second
+  // * first + second): `coefficient` is then of the first loop's counter and `minor[p][t]` of
+  // the loop of digit t + 1, until the loops are read as one coordinate (mergeSplit), after
+  // which `minor` is zero as it is everywhere else. Four digits at most.
+  std::array<std::array<int64_t, 3>, 3> minor{};
   int64_t constant = 0;
 
   bool isConstant() const {
     return coefficient[0] == 0 && coefficient[1] == 0 && coefficient[2] == 0 && outer[0] == 0 && outer[1] == 0 &&
-           minor[0] == 0 && minor[1] == 0 && minor[2] == 0;
+           minor == std::array<std::array<int64_t, 3>, 3>{};
   }
   bool operator==(const Form &other) const {
     return coefficient == other.coefficient && outer == other.outer && minor == other.minor &&
@@ -70,11 +71,13 @@ std::optional<Form> combine(const Form &a, const Form &b, int64_t sign) {
     if (!sum)
       return std::nullopt;
     out.coefficient[p] = *sum;
-    std::optional<int64_t> minorTerm = llvm::checkedMul(sign, b.minor[p]);
-    std::optional<int64_t> minorSum = minorTerm ? llvm::checkedAdd(a.minor[p], *minorTerm) : std::nullopt;
-    if (!minorSum)
-      return std::nullopt;
-    out.minor[p] = *minorSum;
+    for (unsigned t = 0; t < 3; ++t) {
+      std::optional<int64_t> minorTerm = llvm::checkedMul(sign, b.minor[p][t]);
+      std::optional<int64_t> minorSum = minorTerm ? llvm::checkedAdd(a.minor[p][t], *minorTerm) : std::nullopt;
+      if (!minorSum)
+        return std::nullopt;
+      out.minor[p][t] = *minorSum;
+    }
   }
   for (unsigned q = 0; q < 2; ++q) {
     std::optional<int64_t> term = llvm::checkedMul(sign, b.outer[q]);
@@ -98,10 +101,12 @@ std::optional<Form> scaled(const Form &a, int64_t factor) {
     if (!product)
       return std::nullopt;
     out.coefficient[p] = *product;
-    std::optional<int64_t> minorProduct = llvm::checkedMul(a.minor[p], factor);
-    if (!minorProduct)
-      return std::nullopt;
-    out.minor[p] = *minorProduct;
+    for (unsigned t = 0; t < 3; ++t) {
+      std::optional<int64_t> minorProduct = llvm::checkedMul(a.minor[p][t], factor);
+      if (!minorProduct)
+        return std::nullopt;
+      out.minor[p][t] = *minorProduct;
+    }
   }
   for (unsigned q = 0; q < 2; ++q) {
     std::optional<int64_t> product = llvm::checkedMul(a.outer[q], factor);
@@ -169,10 +174,12 @@ std::optional<Form> formOfExpr(AffineExpr expr, ArrayRef<Form> operands, unsigne
       if (!c)
         return std::nullopt;
       out.coefficient[p] = *c;
-      std::optional<int64_t> m = llvm::checkedMul(scaled.minor[p], by);
-      if (!m)
-        return std::nullopt;
-      out.minor[p] = *m;
+      for (unsigned t = 0; t < 3; ++t) {
+        std::optional<int64_t> m = llvm::checkedMul(scaled.minor[p][t], by);
+        if (!m)
+          return std::nullopt;
+        out.minor[p][t] = *m;
+      }
     }
     for (unsigned q = 0; q < 2; ++q) {
       std::optional<int64_t> c = llvm::checkedMul(scaled.outer[q], by);
@@ -1077,8 +1084,17 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
   // The band is then the three coordinates, in the order I, J, K. Only affine.for loops of
   // constant bounds and step 1 in a perfect nest; no batch, no carried index, no gather.
   bool split = false;
-  std::array<int64_t, 3> minorExtent{0, 0, 0}; // per coordinate: the extent of its second loop, or 0
-  SmallVector<int, 6> levelSlot;               // per level: 0..2 first loop of I, J, K; 3..5 second; -1 repeats
+  // Per coordinate: the extents of its digits after the first (empty: one loop).
+  std::array<SmallVector<int64_t, 3>, 3> digitExtent;
+  // Per level of the record, what its value is in the nest's loops: a digit of a coordinate
+  // (axis, digit, times 1), or for a level whose value is a coordinate over two loops (its
+  // bounds move with an outer level: 4 * i0 <= I < 4 * i0 + 4) the outer digit times the
+  // window and the level's own loop times 1. Empty: a loop that repeats the GEMM.
+  struct LevelPart {
+    unsigned axis = 0, digit = 0;
+    int64_t times = 1;
+  };
+  SmallVector<SmallVector<LevelPart, 2>, 8> levelParts;
   SmallVector<std::pair<int64_t, int64_t>, 2> repeats; // the bounds of the loops that repeat
   llvm::DenseMap<Value, Form> minorForms;
   if (at.splitAxes) {
@@ -1110,7 +1126,38 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
     if (!recordLevels || recordLevels->size() != chain.size())
       return refuse("the record has " + std::to_string(recordLevels ? recordLevels->size() : 0) +
                     " levels, and the nest " + std::to_string(chain.size()) + " loops");
-    std::array<SmallVector<unsigned, 2>, 3> read; // per axis: its levels that an operation reads
+    const json::Array *recordExtents = gemm.getArray("parametric_extents");
+    // The window of a level whose bounds move with an outer level, from the record's
+    // level_bounds: (outer level, coefficient, width), or nothing.
+    auto windowOf = [&](unsigned l) -> std::optional<std::array<int64_t, 3>> {
+      if (!recordExtents)
+        return std::nullopt;
+      for (const json::Value &value : *recordExtents) {
+        const json::Object *extent = value.getAsObject();
+        if (!extent || extent->getInteger("level") != std::optional<int64_t>(l))
+          continue;
+        const json::Object *bounds = extent->getObject("level_bounds");
+        const json::Object *low = bounds ? bounds->getObject("lower") : nullptr;
+        const json::Object *high = bounds ? bounds->getObject("upper") : nullptr;
+        const json::Array *lowLevels = low ? low->getArray("levels") : nullptr;
+        const json::Array *highLevels = high ? high->getArray("levels") : nullptr;
+        std::optional<int64_t> lowConstant = low ? low->getInteger("constant") : std::nullopt;
+        std::optional<int64_t> highConstant = high ? high->getInteger("constant") : std::nullopt;
+        if (!lowLevels || !highLevels || lowLevels->size() != 1 || highLevels->size() != 1 || !lowConstant ||
+            !highConstant || *lowConstant != 0)
+          return std::nullopt;
+        const json::Object *lowTerm = (*lowLevels)[0].getAsObject(), *highTerm = (*highLevels)[0].getAsObject();
+        std::optional<int64_t> q = lowTerm ? lowTerm->getInteger("level") : std::nullopt;
+        std::optional<int64_t> c = lowTerm ? lowTerm->getInteger("coefficient") : std::nullopt;
+        if (!q || !c || !highTerm || highTerm->getInteger("level") != q || highTerm->getInteger("coefficient") != c)
+          return std::nullopt;
+        return std::array<int64_t, 3>{*q, *c, *highConstant};
+      }
+      return std::nullopt;
+    };
+    std::array<SmallVector<unsigned, 4>, 3> read; // per axis: its loops that an operation reads
+    SmallVector<int, 8> axisOf;                    // per level: its axis, or -1 for a loop that repeats
+    SmallVector<std::optional<std::array<int64_t, 3>>, 8> window(chain.size());
     bool repeatsInsideK = false, sawK = false;
     for (unsigned l = 0; l < chain.size(); ++l) {
       const json::Object *level = (*recordLevels)[l].getAsObject();
@@ -1121,19 +1168,33 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       unsigned a = 0;
       while (axis && a < 3 && *axis != axisText[a])
         ++a;
-      if (!axis || a == 3 || !descending || *descending || !lo || !hi ||
-          *lo != chain[l].getConstantLowerBound() || *hi != chain[l].getConstantUpperBound())
+      const int64_t loopLow = chain[l].getConstantLowerBound(), loopHigh = chain[l].getConstantUpperBound();
+      bool same = axis && a < 3 && descending && !*descending;
+      if (same && lo && hi) {
+        same = *lo == loopLow && *hi == loopHigh;
+      } else if (same) {
+        // No constant bounds: the level's value is a coordinate over an outer loop and this
+        // one, in a window as wide as this loop runs, which starts at that width times the
+        // outer level. Anything else is no level of this nest.
+        window[l] = windowOf(l);
+        same = window[l] && loopLow == 0 && (*window[l])[2] == loopHigh && (*window[l])[1] == loopHigh &&
+               (*window[l])[0] >= 0 && (*window[l])[0] < (int64_t)l;
+      }
+      if (!same)
         return refuse("level " + std::to_string(l) + " of the record is not loop " + std::to_string(l) +
                       " of the nest: axis, direction or bounds differ");
       if (chain[l].getInductionVar().use_empty()) {
         // No operation reads its counter: it repeats what is inside it.
-        levelSlot.push_back(-1);
-        repeats.push_back({*lo, *hi});
+        if (window[l])
+          return refuse("level " + std::to_string(l) + " of the record moves with an outer level, and no operation "
+                        "reads loop " + std::to_string(l) + " of the nest");
+        axisOf.push_back(-1);
+        repeats.push_back({loopLow, loopHigh});
         repeatsInsideK = repeatsInsideK || sawK;
         continue;
       }
       sawK = sawK || a == 2;
-      levelSlot.push_back(read[a].empty() ? int(a) : int(a) + 3);
+      axisOf.push_back(a);
       read[a].push_back(l);
     }
     if (repeatsInsideK)
@@ -1145,13 +1206,16 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
     if (repeats.size() > 2)
       return refuse("the nest has " + std::to_string(repeats.size()) +
                     " loops that repeat the GEMM, and the lowering keeps one or two");
+    // The digit of each loop that is read: its place among its axis's loops, in the nest's
+    // order (the first is the most significant, which mergeSplit then checks of every index).
+    SmallVector<unsigned, 8> digitOf(chain.size(), 0);
     for (unsigned a = 0; a < 3; ++a) {
       if (read[a].empty())
         return refuse(std::string("the record's axis ") + axisText[a] +
                       " is on no loop whose counter an index reads: the coordinate has no loop");
-      if (read[a].size() > 2)
+      if (read[a].size() > 4)
         return refuse(std::string("the record's axis ") + axisText[a] + " is on " + std::to_string(read[a].size()) +
-                      " loops whose counters are read, and a coordinate is counted over one loop or two");
+                      " loops whose counters are read, and a coordinate is counted over four loops at most");
       affine::AffineForOp first = chain[read[a][0]];
       BandLoop loop;
       loop.op = first.getOperation();
@@ -1159,18 +1223,34 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       loop.body = first.getBody();
       loop.lower = first.getConstantLowerBound();
       loop.upper = first.getConstantUpperBound();
-      if (read[a].size() == 2) {
-        affine::AffineForOp second = chain[read[a][1]];
-        if (first.getConstantLowerBound() != 0 || second.getConstantLowerBound() != 0)
-          return refuse(std::string("the two loops of ") + axisText[a] + " do not both count from 0");
-        minorExtent[a] = second.getConstantUpperBound();
-        std::optional<int64_t> product = llvm::checkedMul(loop.upper, minorExtent[a]);
+      for (unsigned t = 1; t < read[a].size(); ++t) {
+        affine::AffineForOp digit = chain[read[a][t]];
+        if (first.getConstantLowerBound() != 0 || digit.getConstantLowerBound() != 0)
+          return refuse(std::string("the loops of ") + axisText[a] + " do not all count from 0");
+        digitExtent[a].push_back(digit.getConstantUpperBound());
+        std::optional<int64_t> product = llvm::checkedMul(loop.upper, digit.getConstantUpperBound());
         if (!product)
           return refuse(std::string("the extent of ") + axisText[a] + " overflows 64-bit arithmetic");
         loop.upper = *product;
-        minorForms[second.getInductionVar()].minor[a] = 1;
+        digitOf[read[a][t]] = t;
+        minorForms[digit.getInductionVar()].minor[a][t - 1] = 1;
       }
       band.push_back(loop);
+    }
+    // What each level of the record is in the nest's loops.
+    for (unsigned l = 0; l < chain.size(); ++l) {
+      SmallVector<LevelPart, 2> parts;
+      if (axisOf[l] >= 0) {
+        if (window[l]) {
+          const unsigned q = (*window[l])[0];
+          if (axisOf[q] != axisOf[l] || window[q])
+            return refuse("level " + std::to_string(l) + " of the record moves with level " + std::to_string(q) +
+                          ", which is no plain loop of the same coordinate");
+          parts.push_back({unsigned(axisOf[l]), digitOf[q], (*window[l])[1]});
+        }
+        parts.push_back({unsigned(axisOf[l]), digitOf[l], 1});
+      }
+      levelParts.push_back(std::move(parts));
     }
     split = true;
   }
@@ -1178,16 +1258,25 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
   // (extent of the second) times as much as the second. False when one does not.
   auto mergeSplit = [&](Form &form) -> bool {
     for (unsigned a = 0; a < 3; ++a) {
-      if (minorExtent[a] == 0) {
-        if (form.minor[a] != 0)
+      const size_t digits = digitExtent[a].size(); // after the first
+      for (unsigned t = digits; t < 3; ++t)
+        if (form.minor[a][t] != 0)
           return false;
+      if (digits == 0)
         continue;
+      // The least significant digit's coefficient is the coordinate's; every other digit is
+      // read that many times the product of the extents of the digits after it.
+      const int64_t unit = form.minor[a][digits - 1];
+      std::optional<int64_t> weight = int64_t(1);
+      for (int t = int(digits) - 1; t >= 0 && weight; --t) {
+        weight = llvm::checkedMul(*weight, digitExtent[a][t]);
+        std::optional<int64_t> wanted = weight ? llvm::checkedMul(unit, *weight) : std::nullopt;
+        const int64_t have = t == 0 ? form.coefficient[a] : form.minor[a][t - 1];
+        if (!wanted || have != *wanted)
+          return false;
       }
-      std::optional<int64_t> wanted = llvm::checkedMul(minorExtent[a], form.minor[a]);
-      if (!wanted || form.coefficient[a] != *wanted)
-        return false;
-      form.coefficient[a] = form.minor[a];
-      form.minor[a] = 0;
+      form.coefficient[a] = unit;
+      form.minor[a] = {0, 0, 0};
     }
     return true;
   };
@@ -1858,19 +1947,25 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       std::optional<int64_t> level = term ? term->getInteger("level") : std::nullopt;
       std::optional<int64_t> coefficient = term ? term->getInteger("coefficient") : std::nullopt;
       if (!level || !coefficient || *level < 0 ||
-          *level >= (split ? (int64_t)levelSlot.size() : 3 + (int64_t)nBatch))
+          *level >= (split ? (int64_t)levelParts.size() : 3 + (int64_t)nBatch))
         return failure();
-      if (split && levelSlot[*level] < 0) {
-        // A loop that repeats the GEMM: no form of the record may read it either.
-        if (*coefficient != 0)
+      if (split) {
+        // A loop that repeats the GEMM: no form of the record may read it either. Any other
+        // level is a digit of a coordinate, or a coordinate over an outer digit and its own.
+        if (levelParts[*level].empty() && *coefficient != 0)
           return failure();
+        for (const LevelPart &part : levelParts[*level]) {
+          int64_t &digit = part.digit == 0 ? form.coefficient[part.axis] : form.minor[part.axis][part.digit - 1];
+          std::optional<int64_t> term = llvm::checkedMul(*coefficient, part.times);
+          std::optional<int64_t> sum = term ? llvm::checkedAdd(digit, *term) : std::nullopt;
+          if (!sum)
+            return failure();
+          digit = *sum;
+        }
         continue;
       }
-      // A batch level is the counter of its batch loop; the others are the band's, or with a
-      // coordinate over two loops its first or its second.
-      int64_t &into = split ? (levelSlot[*level] < 3 ? form.coefficient[levelSlot[*level]]
-                                                      : form.minor[levelSlot[*level] - 3])
-                            : *level < (int64_t)nBatch ? form.outer[*level] : form.coefficient[*level - nBatch];
+      // A batch level is the counter of its batch loop; the others are the band's.
+      int64_t &into = *level < (int64_t)nBatch ? form.outer[*level] : form.coefficient[*level - nBatch];
       std::optional<int64_t> sum = llvm::checkedAdd(into, *coefficient);
       if (!sum)
         return failure();
@@ -2271,8 +2366,11 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       if (reversed[a])
         out.summary += std::string("; ") + kAxisName[a] + " counted downward";
     for (unsigned a = 0; a < 3; ++a)
-      if (minorExtent[a] != 0)
-        out.summary += std::string("; ") + kAxisName[a] + " counted over two loops";
+      if (!digitExtent[a].empty())
+        out.summary += std::string("; ") + kAxisName[a] + " counted over " +
+                       (digitExtent[a].size() == 1 ? std::string("two")
+                                                   : std::to_string(digitExtent[a].size() + 1)) +
+                       " loops";
     if (!repeats.empty())
       out.summary += "; " + std::to_string(repeats.size()) + " loop(s) that repeat the GEMM kept around the tiles";
     if (!out.gatherTables.empty())

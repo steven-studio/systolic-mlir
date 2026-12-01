@@ -425,6 +425,11 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
         any = true;
       else if (text && text->starts_with("two logical outputs may share a cell of C"))
         outputsMayRepeat = true;
+      else if (text && (text->starts_with("no constant extent: the lower bound of level ") ||
+                        text->starts_with("no constant extent: the upper bound of level ")))
+        ; // A level whose value is a coordinate over several loops: its window moves with an
+          // outer level. The lowering reads the window from the record's level_bounds and
+          // refuses a level it cannot read as such.
       else
         only = false;
     }

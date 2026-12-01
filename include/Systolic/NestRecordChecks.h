@@ -153,7 +153,8 @@ struct RecordAtNest {
   bool batched = false;
   // With unmappedViews: the record is VERIFIED_NOT_MAPPED and its every refusal says only that
   // an axis of I, J or K has more than one level (isSplitAxisRefusal), or, with such a
-  // refusal, that two logical outputs may share a cell of C (`outputsMayRepeat`). Theorem 13
+  // refusal, that two logical outputs may share a cell of C (`outputsMayRepeat`) or that a
+  // level has no constant extent (its bounds move with an outer level). Theorem 13
   // holds at SYMBOLIC with logical tier SYMBOLIC. The lowering then reads from the nest
   // itself what each further level is: the second digit of a coordinate counted over two
   // loops, or a loop that repeats the GEMM.

@@ -6,7 +6,8 @@
 // of one axis that every index reads as (extent of the second) * first + second are the two
 // digits of one coordinate. The functions are systolic-cfront's translations of
 // test/SystolicCC/depth.c; Inputs/lower_from_records_levels.json is what gemm-opt-mlir's
-// `gemm-opt` says of this file (every pair of roots authorized, 64-bit index).
+// `gemm-opt` says of this file (every pair of roots authorized, 64-bit index, four candidates
+// a group).
 //
 // RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/lower_from_records_levels.json report=true" -o %t.mlir 2>&1 | FileCheck %s --check-prefix=REMARK
 // REMARK: remark: GEMM 8x8x16 of nest 0 of d4_splitk lowered from its record as {{[0-9]+}} exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic; K counted over two loops)
@@ -17,6 +18,11 @@
 // another order. And a coordinate must have a loop that an index reads.
 // REMARK: remark: GEMM not lowered from its record: nest 0 of d4_illegal: a loop that repeats the GEMM is inside a loop of K, and moving it out would change the order of each cell's sum
 // REMARK: remark: GEMM not lowered from its record: nest 0 of ng_matvec4: the record's axis J is on no loop whose counter an index reads: the coordinate has no loop
+// Seven loops: two that repeat the GEMM (one outermost, one between the loops of J and I), I
+// over two loops and K over two. The record's level of I is there the coordinate itself,
+// 4 * i0 + i1, in a window that moves with the level of i0 (the record's level_bounds), and the
+// record is of the candidate whose coordinates are verified, which the search finds fourth.
+// REMARK: remark: GEMM 8x8x16 of nest 0 of d7 lowered from its record as {{[0-9]+}} exact region(s) (formulas: {{.*}}; I counted over two loops; K counted over two loops; 2 loop(s) that repeat the GEMM kept around the tiles){{.*}}, repeated by 2 loop(s); the enclosing loops run it 6 time(s)
 //
 // RUN: FileCheck %s --check-prefix=IR --input-file=%t.mlir
 // IR-LABEL: func.func @d4_splitk(
@@ -30,6 +36,11 @@
 // IR:         systolic.matmul_tile
 // IR-LABEL: func.func @d4_illegal(
 // IR-NOT:   systolic.matmul_tile
+// IR-LABEL: func.func @ng_matvec4(
+// IR-LABEL: func.func @d7(
+// IR:       affine.for %{{.*}} = 0 to 2 {
+// IR-NEXT:    affine.for %{{.*}} = 0 to 3 {
+// IR:           systolic.matmul_tile {{.*}} m = 8 n = 8 k = 16
 //
 // The two loops of a coordinate must be read in proportion, by the nest and by the record
 // alike. Here the record's view of A is changed to 4 * level2 + level3 (K's first loop read 4
@@ -148,6 +159,30 @@ func.func @ng_matvec4(%M: memref<8x8xf32> {llvm.noalias}, %x: memref<8xf32> {llv
           %t3 = arith.mulf %t1, %t2 fastmath<reassoc> : f32
           %t4 = arith.addf %t0, %t3 fastmath<reassoc> : f32
           affine.store %t4, %y[%i] : memref<8xf32>
+        }
+      }
+    }
+  }
+  func.return
+}
+// @d7: r0, i0, j, r1, i1, k0, k1: the loops r0 and r1 repeat the GEMM
+func.func @d7(%A: memref<8x16xf32> {llvm.noalias}, %B: memref<16x8xf32> {llvm.noalias}, %C: memref<8x8xf32> {llvm.noalias}) {
+  affine.for %r0 = 0 to 2 {
+    affine.for %i0 = 0 to 2 {
+      affine.for %j = 0 to 8 {
+        affine.for %r1 = 0 to 3 {
+          affine.for %i1 = 0 to 4 {
+            affine.for %k0 = 0 to 2 {
+              affine.for %k1 = 0 to 8 {
+                %t0 = affine.load %C[((4 * %i0) + %i1), %j] : memref<8x8xf32>
+                %t1 = affine.load %A[((4 * %i0) + %i1), ((8 * %k0) + %k1)] : memref<8x16xf32>
+                %t2 = affine.load %B[((8 * %k0) + %k1), %j] : memref<16x8xf32>
+                %t3 = arith.mulf %t1, %t2 fastmath<reassoc> : f32
+                %t4 = arith.addf %t0, %t3 fastmath<reassoc> : f32
+                affine.store %t4, %C[((4 * %i0) + %i1), %j] : memref<8x8xf32>
+              }
+            }
+          }
         }
       }
     }

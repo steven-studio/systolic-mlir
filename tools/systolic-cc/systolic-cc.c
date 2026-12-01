@@ -1307,7 +1307,9 @@ static const char *nest_records(driver *d, const char *input, size_t roots,
     if (roots >= 2)
       push(&cmd, names.text);
     push(&cmd, "--max-level=1");
-    push(&cmd, "--candidates-per-group=1");
+    /* Four candidates a group: the record is of the first whose coordinates
+       are verified too, which is not always the search's first. */
+    push(&cmd, "--candidates-per-group=4");
     push(&cmd, "--timeout-ms=30000");
     if (!a->no_admit_gather)
       push(&cmd, "--admit-gather");
