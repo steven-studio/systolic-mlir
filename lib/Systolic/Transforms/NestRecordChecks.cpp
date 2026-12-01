@@ -437,7 +437,41 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
     if (!splitAxes)
       outputsMayRepeat = false;
   }
-  if (*status != "VERIFIED" && !viewsUnmapped && !batched && !splitAxes) {
+  // A loop that steps by more than one: a guard on the domain, and a stride in a level.
+  bool stepped = false;
+  if (unmappedViews && !viewsUnmapped && !batched && !splitAxes && *status == "VERIFIED_NOT_MAPPED" &&
+      !refusals->empty()) {
+    bool only = true, guardRefusal = false, batchRefusal = false;
+    for (const json::Value &value : *refusals) {
+      std::optional<StringRef> text = value.getAsString();
+      if (text && text->starts_with("the domain has a guard, so it is no box"))
+        guardRefusal = true;
+      else if (text && isBatchRefusal(*text))
+        batchRefusal = true;
+      else
+        only = false;
+    }
+    const json::Object *g = record->getObject("gemm");
+    const json::Object *ax = g ? g->getObject("axes") : nullptr;
+    const json::Array *recordLevels = g ? g->getArray("levels") : nullptr;
+    bool strided = false;
+    if (recordLevels)
+      for (const json::Value &value : *recordLevels) {
+        const json::Object *level = value.getAsObject();
+        std::optional<int64_t> stride = level ? level->getInteger("stride") : std::nullopt;
+        strided = strided || (stride && *stride > 1);
+      }
+    bool shape = ax != nullptr;
+    for (const char *name : {"I", "J", "K"}) {
+      const json::Array *list = ax ? ax->getArray(name) : nullptr;
+      shape = shape && list && list->size() == 1;
+    }
+    const json::Array *p = ax ? ax->getArray("P") : nullptr;
+    shape = shape && p && p->empty() == !batchRefusal;
+    stepped = only && guardRefusal && strided && shape;
+    batched = stepped && batchRefusal;
+  }
+  if (*status != "VERIFIED" && !viewsUnmapped && !batched && !splitAxes && !stepped) {
     std::string first;
     if (!refusals->empty())
       if (std::optional<StringRef> text = (*refusals)[0].getAsString())
@@ -446,7 +480,7 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   }
   if (!*orderedFold)
     return refuse("the record does not verify the ordered fold");
-  if (!refusals->empty() && !viewsUnmapped && !batched && !splitAxes)
+  if (!refusals->empty() && !viewsUnmapped && !batched && !splitAxes && !stepped)
     return refuse("the record has refusals");
   if (!scope->empty())
     return refuse("the record's claims hold for a range of arguments only, and the lowering is for every value");
@@ -485,7 +519,8 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
     return refuse("");
   if (*otherWrites != 0)
     return refuse("the record says the nest writes memory outside the multiply-accumulate");
-  if ((!*box && !(pointwise && viewsUnmapped) && !batched && !splitAxes) || *guard != "true")
+  if ((!*box && !(pointwise && viewsUnmapped) && !batched && !splitAxes && !stepped) ||
+      (*guard != "true" && !stepped))
     return refuse("the record's domain is no box");
 
   out.usable = true;
@@ -504,6 +539,7 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   out.batched = batched;
   out.splitAxes = splitAxes;
   out.outputsMayRepeat = outputsMayRepeat;
+  out.stepped = stepped;
   return out;
 }
 

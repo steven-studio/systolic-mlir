@@ -106,10 +106,10 @@ static Value materializeOffset(OpBuilder &builder, Location loc,
 }
 
 SmallVector<Value, 2> mlir::systolic::emitBatchLoops(OpBuilder &builder, Location loc,
-                                                     ArrayRef<std::pair<int64_t, int64_t>> bounds) {
+                                                     ArrayRef<std::array<int64_t, 3>> bounds) {
   SmallVector<Value, 2> counters;
-  for (const auto &[lower, upper] : bounds) {
-    auto loop = affine::AffineForOp::create(builder, loc, lower, upper, /*step=*/1);
+  for (const std::array<int64_t, 3> &one : bounds) {
+    auto loop = affine::AffineForOp::create(builder, loc, one[0], one[1], one[2]);
     counters.push_back(loop.getInductionVar());
     builder.setInsertionPointToStart(loop.getBody());
   }

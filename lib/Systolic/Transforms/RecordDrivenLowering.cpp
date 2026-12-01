@@ -194,11 +194,11 @@ struct RecordDriven : RecordDrivenOptions {
       }
       // A batched GEMM: its batch loops again, around the tiles; an operand that reads a
       // batch loop's counter is viewed at its own slice in every iteration.
-      SmallVector<std::pair<int64_t, int64_t>, 2> batchBounds;
+      SmallVector<std::array<int64_t, 3>, 2> batchBounds;
       SmallVector<unsigned, 2> batchLoops;
       for (const RecordDrivenGemm::BatchLoop &loop : g.batchLoops) {
         batchLoops.push_back(batchBounds.size());
-        batchBounds.push_back({loop.lower, loop.upper});
+        batchBounds.push_back({loop.lower, loop.upper, loop.step});
       }
       SmallVector<Value, 2> batchIVs = emitBatchLoops(builder, loc, batchBounds);
       for (unsigned x = 0; x < 3; ++x) {

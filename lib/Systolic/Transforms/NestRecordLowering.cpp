@@ -974,6 +974,10 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
     Operation *op = nullptr;
     Value counter;
     int64_t lower = 0, upper = 0;
+    // A loop that steps by more than one (RecordAtNest::stepped): the counter is
+    // lower + step * y for the ordinal y, and `upper` is then lower + the number of its
+    // iterations, so that upper - lower is the coordinate's extent as for a step of 1.
+    int64_t step = 1;
     Block *body = nullptr;
     Operation *increment = nullptr; // scf.while: the addition whose result its after region yields
     SmallVector<IndexRecurrence, 2> carried; // the indices it carries and steps by a constant
@@ -1002,7 +1006,9 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
   // of the nest run in the batch loops' order as they did.
   struct BatchLoop {
     Value counter;
-    int64_t lower = 0, upper = 0;
+    int64_t lower = 0, upper = 0, step = 1;
+    int64_t trips() const { return (upper - lower + step - 1) / step; }
+    int64_t last() const { return lower + step * (trips() - 1); }
   };
   SmallVector<BatchLoop, 2> batch;
   Operation *bandRoot = anchor;
@@ -1014,8 +1020,10 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
                     " batch levels, and the lowering keeps one or two batch loops");
     for (unsigned b = 0; b < batchLevels->size(); ++b) {
       auto loop = dyn_cast<affine::AffineForOp>(bandRoot);
-      if (!loop || !loop.hasConstantLowerBound() || !loop.hasConstantUpperBound() || loop.getStepAsInt() != 1 ||
-          loop->getNumResults() != 0 || loop.getConstantUpperBound() <= loop.getConstantLowerBound())
+      // A step above 1 only with a record whose levels have strides (RecordAtNest::stepped).
+      if (!loop || !loop.hasConstantLowerBound() || !loop.hasConstantUpperBound() || loop.getStepAsInt() < 1 ||
+          (loop.getStepAsInt() != 1 && !at.stepped) || loop->getNumResults() != 0 ||
+          loop.getConstantUpperBound() <= loop.getConstantLowerBound())
         return refuse("batch loop " + std::to_string(b) +
                       " of the nest is no affine.for of constant bounds and step 1 that runs");
       Operation *inner = nullptr;
@@ -1030,7 +1038,8 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       }
       if (nested != 1 || others != 0)
         return refuse("batch loop " + std::to_string(b) + " of the nest holds more than the next loop and constants");
-      batch.push_back({loop.getInductionVar(), loop.getConstantLowerBound(), loop.getConstantUpperBound()});
+      batch.push_back({loop.getInductionVar(), loop.getConstantLowerBound(), loop.getConstantUpperBound(),
+                       loop.getStepAsInt()});
       bandRoot = inner;
     }
   }
@@ -1285,12 +1294,22 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
     loop.op = op;
     bool once = false;
     if (auto a = dyn_cast<affine::AffineForOp>(op)) {
-      const bool plain = a.hasConstantLowerBound() && a.hasConstantUpperBound() && a.getStepAsInt() == 1;
+      // With a record whose levels have strides, a loop of constant bounds that steps by more
+      // than one is a loop of the band: its iterations are read here, from the loop.
+      const bool strided = at.stepped && a.hasConstantLowerBound() && a.hasConstantUpperBound() &&
+                           a.getStepAsInt() > 1 && a.getConstantUpperBound() > a.getConstantLowerBound();
+      const bool plain = (a.hasConstantLowerBound() && a.hasConstantUpperBound() && a.getStepAsInt() == 1) || strided;
       loop.counter = a.getInductionVar();
       loop.body = a.getBody();
       if (plain) {
         loop.lower = a.getConstantLowerBound();
         loop.upper = a.getConstantUpperBound();
+      }
+      if (strided) {
+        if (spare > 0)
+          return refuse("a loop of the nest steps by more than one, and the nest has more than three loops");
+        loop.step = a.getStepAsInt();
+        loop.upper = loop.lower + (a.getConstantUpperBound() - loop.lower + loop.step - 1) / loop.step;
       }
       if (!plain || (spare > 0 && loop.upper - loop.lower == 1)) {
         // The bounds as forms of the band's counters so far and of the once-loops' counters:
@@ -1476,8 +1495,8 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
   // A pointwise record (exp/k-scatter) has no extents: its family has no I, J and K.
   // A batched record has no extents either: its domain is no box of three levels.
   const json::Object *extents =
-      at.pointwise || at.batched || split ? nullptr : fields.object(gemm, "extents", "gemm");
-  if (!levels || !axes || (!extents && !at.pointwise && !at.batched && !split))
+      at.pointwise || at.batched || split || at.stepped ? nullptr : fields.object(gemm, "extents", "gemm");
+  if (!levels || !axes || (!extents && !at.pointwise && !at.batched && !split && !at.stepped))
     return refuse("");
   if (!split && levels->size() != 3 + nBatch)
     return refuse("the record has " + std::to_string(levels->size()) + " levels, and the band 3 loops" +
@@ -1492,8 +1511,13 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
     std::optional<int64_t> hi = level ? level->getInteger("upper") : std::nullopt;
     const json::Array *list = axes->getArray("P");
     std::optional<int64_t> listed = list && b < list->size() ? (*list)[b].getAsInteger() : std::nullopt;
-    if (!axis || *axis != "P" || !descending || *descending || !lo || !hi || *lo != batch[b].lower ||
-        *hi != batch[b].upper || !listed || *listed != (int64_t)b)
+    // The level's stride is the loop's step, and with a step above 1 the level and the loop
+    // take the same values: the same first one and as many.
+    const int64_t stride = level ? level->getInteger("stride").value_or(1) : 1;
+    const bool sameValues =
+        lo && hi && stride == batch[b].step && *lo == batch[b].lower &&
+        (stride == 1 ? *hi == batch[b].upper : *hi > *lo && (*hi - *lo + stride - 1) / stride == batch[b].trips());
+    if (!axis || *axis != "P" || !descending || *descending || !sameValues || !listed || *listed != (int64_t)b)
       return refuse("level " + std::to_string(b) + " of the record is not batch loop " + std::to_string(b) +
                     " of the nest: the batch levels must be the outermost, ascending, with the loops' bounds");
   }
@@ -1549,6 +1573,18 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       ++a;
     std::optional<int64_t> by = llvm::checkedSub(*lo, band[l].lower);
     std::optional<int64_t> end = by ? llvm::checkedAdd(band[l].upper, *by) : std::nullopt;
+    // The level's stride is the loop's step. With a step above 1 the level is the loop's
+    // counter itself (no constant apart) and takes as many values as the loop runs.
+    const int64_t stride = level->getInteger("stride").value_or(1);
+    if (stride != band[l].step)
+      return refuse("level " + std::to_string(l) + " of the record has the stride " + std::to_string(stride) +
+                    ", and loop " + std::to_string(l) + " of the nest steps by " + std::to_string(band[l].step));
+    if (stride != 1) {
+      if (!by || *by != 0 || *hi <= *lo || (*hi - *lo + stride - 1) / stride != band[l].upper - band[l].lower)
+        return refuse("level " + std::to_string(l) + " of the record does not take the values of loop " +
+                      std::to_string(l) + " of the nest, which steps by " + std::to_string(stride));
+      end = *hi;
+    }
     if (a == 3 || seen[a] || *descending || !end || *hi != *end || *hi <= *lo)
       return refuse("level " + std::to_string(l) + " of the record is not loop " + std::to_string(l) +
                     " of the nest: axis, direction or bounds differ");
@@ -1572,7 +1608,7 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
   if (const json::Array *batchAxis = axes->getArray("P"); batchAxis && !batchAxis->empty() && !at.batched)
     return refuse("the record has a batch axis, which the record's lowering does not map");
   static const char *const extentName[] = {"M", "N", "K"};
-  for (unsigned a = 0; a < 3 && !at.batched; ++a) {
+  for (unsigned a = 0; a < 3 && !at.batched && !at.stepped; ++a) {
     std::optional<int64_t> e = fields.integer(*extents, extentName[a], "gemm.extents");
     if (!e)
       return refuse("");
@@ -1991,6 +2027,9 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
   // ---------------------------------------------------------------------------------
   // Formulas: the record's closed forms, checked against the nest's index arithmetic.
   // ---------------------------------------------------------------------------------
+  if (at.stepped && !gatherValues.empty())
+    return refuse("a loop of the nest steps by more than one and an operand is gathered, which the lowering does "
+                  "not combine");
   if (split && !gatherValues.empty())
     return refuse("a coordinate of the record has more than one level and an operand is gathered, which the "
                   "lowering does not combine");
@@ -2188,7 +2227,11 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
           if (role < 0)
             return refuse(std::string("dimension ") + std::to_string(d) + " of " + name +
                           " reads the loop of a coordinate that is none of its roles");
-          coefficient[d][role] = nest[d].coefficient[p];
+          // Over the coordinate's ordinal y: the counter is lower + step * y.
+          std::optional<int64_t> perOrdinal = llvm::checkedMul(nest[d].coefficient[p], band[p].step);
+          if (!perOrdinal)
+            return refuse(std::string("the indices of ") + name + " overflow 64-bit arithmetic");
+          coefficient[d][role] = *perOrdinal;
           std::optional<int64_t> term = llvm::checkedMul(nest[d].coefficient[p], lower[kRolesOf[x][role]]);
           b = b && term ? llvm::checkedAdd(*b, *term) : std::nullopt;
         }
@@ -2218,7 +2261,7 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
         // And over the batch loops' counters, which the dimension may read.
         for (unsigned q = 0; q < nBatch && lo && hi; ++q) {
           std::optional<int64_t> first = llvm::checkedMul(nest[d].outer[q], batch[q].lower);
-          std::optional<int64_t> last = llvm::checkedMul(nest[d].outer[q], batch[q].upper - 1);
+          std::optional<int64_t> last = llvm::checkedMul(nest[d].outer[q], batch[q].last());
           lo = first && last ? llvm::checkedAdd(*lo, std::min(*first, *last)) : std::nullopt;
           hi = first && last ? llvm::checkedAdd(*hi, std::max(*first, *last)) : std::nullopt;
         }
@@ -2348,23 +2391,27 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
       out.operands[x].elementBatchCoefficients.assign(batchStride.begin(), batchStride.end());
     }
     for (const BatchLoop &loop : batch)
-      out.batchLoops.push_back({loop.lower, loop.upper});
+      out.batchLoops.push_back({loop.lower, loop.upper, loop.step});
     // The loops that repeat the GEMM are emitted like batch loops that no operand reads.
     for (const auto &[low, high] : repeats) {
-      out.batchLoops.push_back({low, high});
+      out.batchLoops.push_back({low, high, 1});
       out.batchTrips *= high - low;
       out.repeated = true;
     }
     if (nBatch) {
       int64_t trips = 1;
       for (const BatchLoop &loop : batch)
-        trips *= loop.upper - loop.lower;
+        trips *= loop.trips();
       out.batchTrips = trips;
     }
     out.summary = "formulas: the record's views of A, B and C are the nest's own index arithmetic";
     for (unsigned a = 0; a < 3; ++a)
       if (reversed[a])
         out.summary += std::string("; ") + kAxisName[a] + " counted downward";
+    for (unsigned a = 0; a < 3; ++a)
+      if (band[levelOf[a]].step != 1)
+        out.summary += std::string("; the loop of ") + kAxisName[a] + " steps by " +
+                       std::to_string(band[levelOf[a]].step);
     for (unsigned a = 0; a < 3; ++a)
       if (!digitExtent[a].empty())
         out.summary += std::string("; ") + kAxisName[a] + " counted over " +

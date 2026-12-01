@@ -160,6 +160,13 @@ struct RecordAtNest {
   // loops, or a loop that repeats the GEMM.
   bool splitAxes = false;
   bool outputsMayRepeat = false;
+  // With unmappedViews: the record is VERIFIED_NOT_MAPPED, a level of it has a stride above 1
+  // (the stride the verified coordinate order gives the level), and its every refusal says
+  // only that the domain has a guard, or is a batch refusal (then `batched` as well). The
+  // guard's text is not read. The lowering reads each loop's step from the nest, which is
+  // where the iterations are, and takes the record only when every level's stride is its
+  // loop's step.
+  bool stepped = false;
 };
 
 /// Whether a refusal of a record says only that the family has a batch coordinate (axis P),

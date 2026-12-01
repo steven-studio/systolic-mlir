@@ -136,7 +136,7 @@ struct RecordDrivenGemm {
   /// their iterations runs the GEMM on its own slice of every operand
   /// (DrivenOperand::elementBatchCoefficients). Empty: no batch.
   struct BatchLoop {
-    int64_t lower = 0, upper = 0;
+    int64_t lower = 0, upper = 0, step = 1;
   };
   llvm::SmallVector<BatchLoop, 2> batchLoops;
   int64_t batchTrips = 1; // the iterations of the batch loops together
