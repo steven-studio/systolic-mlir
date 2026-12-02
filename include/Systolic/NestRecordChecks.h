@@ -167,7 +167,12 @@ struct RecordAtNest {
   // (C[i][j] += A[i][0] * B[0][j]), one row, one column. The other axes have one level each,
   // and Theorem 13 holds at SYMBOLIC with logical tier SYMBOLIC, as for a box. The lowering
   // takes the coordinate as one value with no loop; a loop of the nest that the record has no
-  // level for must run exactly once, which the lowering evaluates from its bounds.
+  // level for must run exactly once, which the lowering evaluates from its bounds. Without a
+  // batch at least one of I, J and K has a level. With one (`batched` as well) all three may be
+  // without: the record's levels are then batch levels only, every loop of the nest is a batch
+  // loop, and each of their iterations is one multiply-accumulate. A record of three batch
+  // levels and no other is pointwise in its first reading (the product scatter-add's), and is
+  // read so in its second (RecordReading::Batches).
   bool unitAxes = false;
   // With unmappedViews: the record is VERIFIED_NOT_MAPPED and its every refusal says only that
   // an axis of I, J or K has more than one level (isSplitAxisRefusal), or, with such a
@@ -189,7 +194,32 @@ struct RecordAtNest {
   // where the iterations are, and takes the record only when every level's stride is its
   // loop's step. Also set with `splitAxes` when the guard is one of its refusals.
   bool stepped = false;
+  // With RecordReading::Batches, a record whose only refusals say that two logical outputs may
+  // share a cell of C, its domain a box of one level each for I, J and K (ordered output
+  // batches): the record's outermost level is read as a batch level, and the coordinate it was
+  // of as one that has no level. `gemm` is then a copy of the record's with that one renaming
+  // (the level's axis is P, the axis's list is empty and P's holds the level), kept here, and
+  // `batched`, `unitAxes` and `outputsMayRepeat` are set: every check the lowering makes of a
+  // batched GEMM is made of it. `demotedAxis` is the axis the level was of (0 I, 1 J, 2 K).
+  bool demoted = false;
+  int demotedAxis = -1;
+  std::shared_ptr<llvm::json::Object> demotedGemm;
 };
+
+/// How a record is read. `First` is the reading every record has had. `Batches` is a second
+/// reading, asked for by the lowering once the first has found the nest outside what it takes
+/// (checkRecordAtNest refuses a record that has no second reading):
+///
+///   a record whose family is pointwise, P the nest's loops and I, J and K empty, is read as a
+///   batched GEMM whose three coordinates each have one value: one multiply-accumulate for
+///   each iteration of the batch loops, which stay where they are and in their order
+///   (`batched` and `unitAxes`, with every axis of I, J and K without a level);
+///   a record that is a box but for "two logical outputs may share a cell of C" is read as
+///   ordered output batches (RecordAtNest::demoted).
+///
+/// Both readings ask of the record what a batched GEMM is asked: Theorem 13 VERIFIED at
+/// SYMBOLIC with logical tier SYMBOLIC, the ordered fold verified, no scope, no other write.
+enum class RecordReading { First, Batches };
 
 /// Whether a refusal of a record says only that the family has a batch coordinate (axis P),
 /// or that a dimension of a view reads a level of it. A record that is VERIFIED_NOT_MAPPED
@@ -214,7 +244,8 @@ int unitAxisOfRefusal(StringRef text);
 /// refusal says only that a view has no affine closed form: none was proposed, or a dimension
 /// of the one proposed is not affine.
 RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bound, Operation *anchor,
-                               unsigned indexWidth, bool unmappedViews);
+                               unsigned indexWidth, bool unmappedViews,
+                               RecordReading reading = RecordReading::First);
 
 /// The research tool's names: of an element type (f32, f64, bvN) and of fast-math flags.
 std::string nestRecordElementName(Type type);

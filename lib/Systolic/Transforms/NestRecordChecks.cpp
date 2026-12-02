@@ -248,7 +248,7 @@ const FunctionRoots *BoundNests::roots(func::FuncOp function) const {
 }
 
 RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bound, Operation *anchor,
-                               unsigned indexWidth, bool unmappedViews) {
+                               unsigned indexWidth, bool unmappedViews, RecordReading reading) {
   RecordAtNest out;
   std::string &why = out.why;
   Fields fields{why};
@@ -361,8 +361,11 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   // proposed no closed form for some view; the lowering then reads those views off the nest
   // itself, over its whole static domain.
   bool viewsUnmapped = false, outputMayCollide = false, outputGathered = false, pointwise = false;
+  // The second reading (RecordReading::Batches) is of a batched GEMM: none of what follows
+  // here, which is the first reading of the records it reads again.
+  const bool first = reading == RecordReading::First;
   // exp/k-scatter: a pointwise family, P the three loops and I, J, K empty.
-  if (unmappedViews && *status == "VERIFIED_NOT_MAPPED")
+  if (first && unmappedViews && *status == "VERIFIED_NOT_MAPPED")
     if (const json::Object *g = record->getObject("gemm"))
       if (const json::Object *ax = g->getObject("axes")) {
         const json::Array *p = ax->getArray("P");
@@ -372,7 +375,7 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
           pointwise = pointwise && list && list->empty();
         }
       }
-  if (unmappedViews && *status == "VERIFIED_NOT_MAPPED" && !refusals->empty()) {
+  if (first && unmappedViews && *status == "VERIFIED_NOT_MAPPED" && !refusals->empty()) {
     viewsUnmapped = true;
     for (const json::Value &value : *refusals) {
       std::optional<StringRef> text = value.getAsString();
@@ -404,8 +407,10 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
       outputMayCollide = outputGathered = pointwise = false;
   }
   // The record's axes I, J and K as a refusal may leave them: one level each, but for an axis
-  // a refusal says has none (`saidUnit`), which then has none; at least one axis has a level.
-  // With `wantBatch`, at least one level of P; without, none.
+  // a refusal says has none (`saidUnit`), which then has none. With `wantBatch`, at least one
+  // level of P; without, none, and at least one of I, J and K has a level. With a batch every
+  // one of them may be without: the batch loops are then all the nest's loops, and each of
+  // their iterations is one multiply-accumulate.
   auto axesShape = [&](const std::array<bool, 3> &saidUnit, bool wantBatch) {
     const json::Object *g = record->getObject("gemm");
     const json::Object *ax = g ? g->getObject("axes") : nullptr;
@@ -417,7 +422,7 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
       shape = shape && list && list->size() == (saidUnit[a] ? 0u : 1u);
       unit += saidUnit[a];
     }
-    return shape && unit < 3;
+    return shape && (unit < 3 || wantBatch);
   };
   // A batched GEMM: not mapped only for its batch coordinate. One level each for I, J and K
   // and at least one for P; the views keep their closed forms, so this is no viewsUnmapped.
@@ -428,6 +433,8 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   // record's word: the lowering checks that C's view is one to one within each batch iteration,
   // and that every cell's contributions keep their order where a batch loop is moved.
   bool batched = false, unitAxes = false, outputsMayRepeat = false;
+  // Whether a batched record leaves every one of I, J and K without a level.
+  bool everyAxisUnit = false;
   // A record that says it is batched, or that a coordinate has no level, and something else:
   // the first refusal that is neither, which is then why the record is not read (below).
   std::optional<StringRef> beyondBatchAndUnit;
@@ -453,11 +460,57 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
     }
     batched = batched && axesShape(saidUnit, /*wantBatch=*/true);
     unitAxes = batched && (saidUnit[0] || saidUnit[1] || saidUnit[2]);
+    everyAxisUnit = batched && saidUnit[0] && saidUnit[1] && saidUnit[2];
     outputsMayRepeat = batched && mayShare;
     // Without a batch, outputs that may share a cell are a reason this reading does not take.
     if (!batched && mayShare && !beyondBatchAndUnit)
       beyondBatchAndUnit = mayShare;
   }
+  // Ordered output batches (RecordReading::Batches): a box, one level each for I, J and K and
+  // none for P, whose every refusal says that two logical outputs may share a cell of C. The
+  // outermost level is read as a batch level and its coordinate as one without a level: for
+  // each of its values, in their order, a GEMM over the two others. The nest's iterations then
+  // run in the order they ran in (the loop was the outermost, and the batch loops are emitted
+  // outermost), and nothing of C's cells is taken on the record's word: the lowering checks
+  // that C's view is one to one within each batch iteration, as for any batch.
+  bool demoted = false;
+  int demotedAxis = -1;
+  std::shared_ptr<json::Object> demotedGemm;
+  if (!first && unmappedViews && !batched && *status == "VERIFIED_NOT_MAPPED" && !refusals->empty()) {
+    bool only = true;
+    for (const json::Value &value : *refusals) {
+      std::optional<StringRef> text = value.getAsString();
+      only = only && text && text->starts_with("two logical outputs may share a cell of C");
+    }
+    const json::Object *g = record->getObject("gemm");
+    const json::Object *ax = g ? g->getObject("axes") : nullptr;
+    const json::Array *recordLevels = g ? g->getArray("levels") : nullptr;
+    const json::Array *p = ax ? ax->getArray("P") : nullptr;
+    const json::Object *outermost =
+        recordLevels && recordLevels->size() == 3 ? (*recordLevels)[0].getAsObject() : nullptr;
+    std::optional<StringRef> axis = outermost ? outermost->getString("axis") : std::nullopt;
+    bool shape = only && p && p->empty() && axis;
+    for (unsigned a = 0; a < 3 && shape; ++a) {
+      const StringRef name(&"IJK"[a], 1);
+      const json::Array *list = ax->getArray(name);
+      shape = list && list->size() == 1;
+      if (shape && *axis == name && (*list)[0].getAsInteger() == std::optional<int64_t>(0))
+        demotedAxis = int(a);
+    }
+    if (shape && demotedAxis >= 0) {
+      demotedGemm = std::make_shared<json::Object>(*g);
+      json::Object *level = (*demotedGemm->getArray("levels"))[0].getAsObject();
+      json::Object *axes = demotedGemm->getObject("axes");
+      (*level)["axis"] = "P";
+      (*axes)[StringRef(&"IJK"[demotedAxis], 1)] = json::Array{};
+      (*axes)["P"] = json::Array{int64_t(0)};
+      demoted = batched = unitAxes = outputsMayRepeat = true;
+    }
+  }
+  // The second reading is of those two kinds of record, and of no other.
+  if (!first && !demoted && !everyAxisUnit)
+    return refuse("the record has no second reading: it is neither pointwise (every loop a batch loop) nor a "
+                  "box whose outputs may share a cell of C");
   // A GEMM one of whose coordinates has one value and no loop: C[i][j] += A[i][0] * B[0][j]
   // (K), a product of one row (I) or of one column (J). The family leaves that axis empty, and
   // the record is not mapped only because "axis X has 0 levels, and a box has one". Its fold,
@@ -571,6 +624,8 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   const json::Object *gemm = fields.object(*record, "gemm", "nest");
   if (!gemm)
     return refuse("");
+  if (demoted)
+    gemm = demotedGemm.get();
   const json::Object *tiers = fields.object(*gemm, "tiers", "gemm");
   const json::Object *theorem = tiers ? fields.object(*tiers, "theorem13", "gemm.tiers") : nullptr;
   if (!theorem)
@@ -603,7 +658,8 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
     return refuse("");
   if (*otherWrites != 0)
     return refuse("the record says the nest writes memory outside the multiply-accumulate");
-  if ((!*box && !(pointwise && viewsUnmapped) && !batched && !unitAxes && !splitAxes && !stepped) ||
+  // Ordered output batches are read of a box: the outermost of its three levels is the batch.
+  if ((!*box && (demoted || (!(pointwise && viewsUnmapped) && !batched && !unitAxes && !splitAxes && !stepped))) ||
       (*guard != "true" && !stepped))
     return refuse("the record's domain is no box");
 
@@ -625,6 +681,9 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   out.splitAxes = splitAxes;
   out.outputsMayRepeat = outputsMayRepeat;
   out.stepped = stepped;
+  out.demoted = demoted;
+  out.demotedAxis = demotedAxis;
+  out.demotedGemm = std::move(demotedGemm);
   return out;
 }
 

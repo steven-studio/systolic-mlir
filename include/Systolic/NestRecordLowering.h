@@ -63,6 +63,30 @@
 //             static domain of the nest, which is every run's: nothing is sampled, and nothing
 //             is said of another domain. Tables built at run time are not made.
 //
+// A second reading. Where the first reading of a record finds the nest outside what it takes
+// in one of two ways, the record is read once more as a batched GEMM (NestRecordChecks.h,
+// RecordReading::Batches; the gate judges the record again for that reading), and what is
+// checked of a batched GEMM is checked of the nest:
+//
+//   every loop a batch loop   A pointwise record (P the nest's loops, I, J and K without a
+//             level) whose A and B do not share one loop, so that the product scatter-add does
+//             not take it: C[i + j - 2k][i + 2j + k] += A[...][i + j + k] * B[i + j + k][...].
+//             The loops stay where they are, three at most, and each of their iterations is
+//             one multiply-accumulate, a GEMM with M = N = K = 1 whose operands are the
+//             elements the record's closed forms name. The iterations run in the nest's order.
+//   ordered output batches    A box whose only refusal is that two logical outputs may share a
+//             cell of C, on a nest whose loops the scatter-add does not read (a tiling:
+//             for ii = 0; ii < 7; ii += 4, then for i = ii; i < min(ii + 4, 7)). The record's
+//             outermost level is read as a batch level: its loop is kept, and each of its
+//             iterations is a GEMM over the two other coordinates, in the nest's order, so
+//             every cell gets its contributions as the nest gave them. C's view must be one to
+//             one within each iteration, checked as for any batch. A tile loop directly around
+//             its window (a loop whose bounds read that tile loop's counter, which nothing else
+//             reads) is read as the one loop the two are together only when the windows,
+//             evaluated at every tile, are each nonempty and each begin where the one before
+//             ends: they then cover one range, in increasing order, each value once. A window
+//             that overlaps the one before, leaves a value out or is empty is refused.
+//
 // Nothing here changes the IR; GeneralizedMatmulToSystolic.cpp emits the GEMM from the result,
 // after its own alias gate and floating-point policy.
 //
