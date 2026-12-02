@@ -172,7 +172,9 @@ struct RecordAtNest {
   // without: the record's levels are then batch levels only, every loop of the nest is a batch
   // loop, and each of their iterations is one multiply-accumulate. A record of three batch
   // levels and no other is pointwise in its first reading (the product scatter-add's), and is
-  // read so in its second (RecordReading::Batches).
+  // read so in its second (RecordReading::Batches). Such a record passes this gate; the
+  // lowering takes the nest only when it is allowed to lower an element-wise nest
+  // (RecordDrivenOptions::allowScalarElementwise, off by default).
   bool unitAxes = false;
   // With unmappedViews: the record is VERIFIED_NOT_MAPPED and its every refusal says only that
   // an axis of I, J or K has more than one level (isSplitAxisRefusal), or, with such a
@@ -213,7 +215,9 @@ struct RecordAtNest {
 ///   a record whose family is pointwise, P the nest's loops and I, J and K empty, is read as a
 ///   batched GEMM whose three coordinates each have one value: one multiply-accumulate for
 ///   each iteration of the batch loops, which stay where they are and in their order
-///   (`batched` and `unitAxes`, with every axis of I, J and K without a level);
+///   (`batched` and `unitAxes`, with every axis of I, J and K without a level). The gate
+///   judges the record; whether such an element-wise nest is lowered is the lowering's
+///   option, off by default (RecordDrivenOptions::allowScalarElementwise);
 ///   a record that is a box but for "two logical outputs may share a cell of C" is read as
 ///   ordered output batches (RecordAtNest::demoted).
 ///

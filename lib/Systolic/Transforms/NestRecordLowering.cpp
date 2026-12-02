@@ -1059,15 +1059,15 @@ struct OtherReading {
 
 FailureOr<RecordDrivenGemm> analyzeRecordDrivenNestAs(const NestRecordFile &file, const BoundNests &bound,
                                                       Operation *anchor, unsigned indexWidth, int64_t tableBudget,
-                                                      RecordReading reading, OtherReading &other, bool &gateRefused,
-                                                      std::string &why);
+                                                      bool allowScalarElementwise, RecordReading reading,
+                                                      OtherReading &other, bool &gateRefused, std::string &why);
 
 } // namespace
 
 FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRecordFile &file,
                                                                     const BoundNests &bound, Operation *anchor,
                                                                     unsigned indexWidth, int64_t tableBudget,
-                                                                    std::string &why) {
+                                                                    bool allowScalarElementwise, std::string &why) {
   // The record as every record has been read. Where that reading finds the nest outside what it
   // takes in a way the second reading is for, the record is read once more, as a batched GEMM
   // (NestRecordChecks.h, RecordReading::Batches): the gate judges the record again for that
@@ -1075,15 +1075,17 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
   // takes is refused with both reasons.
   OtherReading other;
   bool gateRefused = false;
-  FailureOr<RecordDrivenGemm> first = analyzeRecordDrivenNestAs(file, bound, anchor, indexWidth, tableBudget,
-                                                                RecordReading::First, other, gateRefused, why);
+  FailureOr<RecordDrivenGemm> first =
+      analyzeRecordDrivenNestAs(file, bound, anchor, indexWidth, tableBudget, allowScalarElementwise,
+                                RecordReading::First, other, gateRefused, why);
   if (succeeded(first) || gateRefused || !other.wanted)
     return first;
   OtherReading none;
   bool secondGateRefused = false;
   std::string again;
-  FailureOr<RecordDrivenGemm> second = analyzeRecordDrivenNestAs(file, bound, anchor, indexWidth, tableBudget,
-                                                                 RecordReading::Batches, none, secondGateRefused, again);
+  FailureOr<RecordDrivenGemm> second =
+      analyzeRecordDrivenNestAs(file, bound, anchor, indexWidth, tableBudget, allowScalarElementwise,
+                                RecordReading::Batches, none, secondGateRefused, again);
   if (succeeded(second))
     return second;
   // The second reason without the nest's name, which the first has said.
@@ -1097,8 +1099,8 @@ FailureOr<RecordDrivenGemm> mlir::systolic::analyzeRecordDrivenNest(const NestRe
 namespace {
 FailureOr<RecordDrivenGemm> analyzeRecordDrivenNestAs(const NestRecordFile &file, const BoundNests &bound,
                                                       Operation *anchor, unsigned indexWidth, int64_t tableBudget,
-                                                      RecordReading reading, OtherReading &other, bool &gateRefused,
-                                                      std::string &why) {
+                                                      bool allowScalarElementwise, RecordReading reading,
+                                                      OtherReading &other, bool &gateRefused, std::string &why) {
   // ---------------------------------------------------------------------------------
   // The record by itself, as stage 2 checks it (NestRecordGate.h); for the tables, a record
   // VERIFIED but for the closed forms of its views.
@@ -1244,6 +1246,14 @@ FailureOr<RecordDrivenGemm> analyzeRecordDrivenNestAs(const NestRecordFile &file
       return refuse("the record leaves " + std::to_string(nUnit) +
                     " of its axes I, J and K without a level, and the lowering takes one or two, or with a batch "
                     "all three");
+    // All three: an element-wise nest. Nothing in it is a reduction an array runs; each of its
+    // iterations would be an invocation of its own, for one product. Lowering it is sound and
+    // is a matter of policy, which is off unless the pass is told otherwise
+    // (RecordDrivenOptions::allowScalarElementwise).
+    if (nUnit == 3 && !allowScalarElementwise)
+      return refuse("every loop of the nest is a batch loop and each of its iterations is one multiply-accumulate "
+                    "(an element-wise nest: a GEMM of 1 x 1 x 1 per iteration), which is lowered only with "
+                    "scalar-elementwise=true");
   }
   if (at.batched) {
     const json::Object *recordAxes = gemm.getObject("axes");

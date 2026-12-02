@@ -91,6 +91,14 @@
  * --nest-records FILE (as `gemm-opt` writes them), or else the ones the
  * records tool makes of every function before the lowering; with neither
  * the compile fails. Not the default: without the option nothing changes.
+ * --allow-scalar-elementwise-offload, with --records-only: an element-wise
+ * nest is offloaded too. Where every loop of a nest is a batch loop of its
+ * record (C[i][j] += A[i][j] * B[i][j], or indices no two of which separate
+ * the factors), every iteration is one multiply-accumulate, and the lowering
+ * runs it as a GEMM of 1 x 1 x 1 once per iteration, in the nest's order
+ * (the pass's scalar-elementwise=true). Off by default: such a nest has no
+ * reduction for an array to run and costs one invocation per iteration, so
+ * it stays on the host.
  *
  * The compiler prints only errors, unless --explain (what it offloads and
  * why not).
@@ -279,6 +287,7 @@ typedef struct {
   int fp_distribute;            /* --fp-distribute */
   int no_generalized;           /* --no-generalized-gemm */
   int records_only;             /* --records-only */
+  int scalar_elementwise;       /* --allow-scalar-elementwise-offload */
   int no_admit_gather;          /* --no-admit-gather */
   int no_general_scatter;       /* --no-general-scatter */
   const char *nest_records;     /* --nest-records FILE */
@@ -1499,8 +1508,9 @@ static int compile(driver *d) {
      its paths, or with --records-only the backend's, which reads records
      and runs no recognizer. */
   char *lowering = a->records_only
-      ? format("--systolic-lower-from-records=cost-model=%s nest-records=%s",
-               a->cost_model, records ? records : "")
+      ? format("--systolic-lower-from-records=cost-model=%s nest-records=%s%s",
+               a->cost_model, records ? records : "",
+               a->scalar_elementwise ? " scalar-elementwise=true" : "")
       : NULL;
 
   /* 2. Which of them hold a GEMM the existing pass lowers. */
@@ -1922,7 +1932,8 @@ static void usage(void) {
           "[--k-max-8x8 N] [--k-max-4x4 N] [--verify] [--verify-rtol R] "
           "[--keep-dir DIR] [--explain] [--fp-reassociation] "
           "[--no-reduction-batches] [--fp-distribute] "
-          "[--no-generalized-gemm] [--records-only] [--nest-records FILE] "
+          "[--no-generalized-gemm] [--records-only] "
+          "[--allow-scalar-elementwise-offload] [--nest-records FILE] "
           "[--nest-report PATH] "
           "[--no-admit-gather] [--no-general-scatter] [-DNAME[=VAL]] "
           "[-IDIR] [-std=STD] "
@@ -2023,6 +2034,8 @@ int main(int argc, char **argv) {
       a.no_generalized = 1;
     } else if (strcmp(s, "--records-only") == 0) {
       a.records_only = 1;
+    } else if (strcmp(s, "--allow-scalar-elementwise-offload") == 0) {
+      a.scalar_elementwise = 1;
     } else if (strcmp(s, "--admit-gather") == 0) {
       a.no_admit_gather = 0;   /* the default */
     } else if (strcmp(s, "--no-admit-gather") == 0) {
@@ -2091,6 +2104,11 @@ int main(int argc, char **argv) {
   if (a.nest_records && a.no_generalized) {
     log_error("--nest-records is read by the Generalized GEMM fallback, which "
               "--no-generalized-gemm turns off");
+    return 2;
+  }
+  if (a.scalar_elementwise && !a.records_only) {
+    log_error("--allow-scalar-elementwise-offload is an option of the lowering "
+              "from records: give --records-only with it");
     return 2;
   }
   if (a.nest_records) {

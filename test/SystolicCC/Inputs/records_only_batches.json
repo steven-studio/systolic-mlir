@@ -346,8 +346,8 @@
             }
           }
         },
-        "line": 60,
-        "location": "records_only_batches.c:60:3",
+        "line": 80,
+        "location": "records_only_batches.c:80:3",
         "loop": "affine.for",
         "model": {
           "candidates": 4,
@@ -463,7 +463,7 @@
       {
         "conditions": 0,
         "kind": "nest",
-        "location": "records_only_batches.c:60:3",
+        "location": "records_only_batches.c:80:3",
         "nest": 0,
         "operation": "affine.for",
         "statement": 0
@@ -866,8 +866,8 @@
             }
           }
         },
-        "line": 65,
-        "location": "records_only_batches.c:65:3",
+        "line": 85,
+        "location": "records_only_batches.c:85:3",
         "loop": "affine.for",
         "model": {
           "candidates": 1,
@@ -1005,7 +1005,7 @@
       {
         "conditions": 0,
         "kind": "nest",
-        "location": "records_only_batches.c:65:3",
+        "location": "records_only_batches.c:85:3",
         "nest": 0,
         "operation": "affine.for",
         "statement": 0

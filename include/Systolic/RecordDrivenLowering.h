@@ -38,6 +38,13 @@ namespace systolic {
 struct RecordDrivenOptions {
   /// The most iterations a nest's domain may have for tables of its addresses.
   int64_t recordTableBudget = 0;
+  /// Lower an element-wise nest too (Systolic/NestRecordLowering.h, "every loop a batch
+  /// loop"): a record whose levels are batch levels only and whose I, J and K have one value
+  /// each is one multiply-accumulate per iteration of the nest's loops, a GEMM of 1 x 1 x 1 run
+  /// once for each. The lowering is sound either way; this is a policy. Such a nest has no
+  /// reduction for an array to run and costs one invocation per iteration, so it is left on
+  /// the host unless this is set.
+  bool allowScalarElementwise = false;
   bool assumeNoAlias = false;
   bool allowFpReassociation = false;
   double sharedReadBytesPerCycle = 0.0;

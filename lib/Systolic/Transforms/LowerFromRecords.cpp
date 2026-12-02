@@ -60,6 +60,14 @@ struct LowerFromRecordsPass : public PassWrapper<LowerFromRecordsPass, Operation
       llvm::cl::desc("The most iterations a nest's domain may have for the tables of its "
                      "addresses to be built at compile time"),
       llvm::cl::init(mlir::systolic::kDefaultRecordTableBudget)};
+  Option<bool> scalarElementwise{
+      *this, "scalar-elementwise",
+      llvm::cl::desc("Lower an element-wise nest too: where every loop of a nest is a batch loop of "
+                     "its record and I, J and K have one value each, every iteration is one "
+                     "multiply-accumulate, lowered as a GEMM of 1 x 1 x 1 run once per iteration, in "
+                     "the nest's order. Off by default: such a nest has no reduction for an array "
+                     "to run, and each iteration costs an invocation; it is then left as it is"),
+      llvm::cl::init(false)};
   // The options below are --affine-matmul-to-systolic's, under its names and with its
   // defaults: the same lowering reads them.
   Option<bool> assumeNoAlias{
@@ -104,6 +112,7 @@ struct LowerFromRecordsPass : public PassWrapper<LowerFromRecordsPass, Operation
     }
     RecordDrivenOptions options;
     options.recordTableBudget = recordTableBudget;
+    options.allowScalarElementwise = scalarElementwise;
     options.assumeNoAlias = assumeNoAlias;
     options.allowFpReassociation = allowFpReassociation;
     options.sharedReadBytesPerCycle = sharedReadBytesPerCycle;

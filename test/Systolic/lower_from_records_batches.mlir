@@ -47,6 +47,11 @@
 // loops; @ewise4 has four batch levels, one more than the lowering keeps. A pointwise record
 // whose coordinates are not verified over the scope has no second reading.
 //
+// That reading is sound, and it is a policy whether to make it: an element-wise nest has no
+// reduction for an array to run, and every iteration costs an invocation. It is made only with
+// the pass's scalar-elementwise=true (systolic-cc: --allow-scalar-elementwise-offload). By
+// default such a nest is left as it is, and the remark says which option lowers it.
+//
 // @once_const is one multiply-accumulate in two loops that run once each
 // (affine_skewed_views.c, sv_once_const): its record has the inner loop's counter as the one
 // coordinate, on I, of one value, and J and K without a level. @d8 is test/SystolicCC/depth.c's:
@@ -59,11 +64,11 @@
 //
 // RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/lower_from_records_batches.json report=true" -o %t.mlir 2>&1 | FileCheck %s --check-prefix=REMARK
 // REMARK: remark: GEMM 1x6x6 of nest 0 of r1_adjacent lowered from its record as 2 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic; ordered output batches: two outputs of the record may share a cell of C, so the loop of I, the nest's outermost, is kept as a batch loop, one GEMM per iteration in the nest's order, C's view one to one within each; batch loop 0 is a tiling, 2 tile(s) by 4 whose windows cover 0 to 7 once; loop 0 of the band is a tiling, 2 tile(s) by 4 whose windows cover 0 to 6 once){{.*}}, batched: 7 batch iteration(s) of 1 batch loop(s)
-// REMARK: remark: GEMM 1x1x1 of nest 0 of test2_box lowered from its record as 1 exact region(s) (formulas: {{.*}}; I has one value and no loop; J has one value and no loop; K has one value and no loop; every loop of the nest a batch loop, one multiply-accumulate per iteration in the nest's order){{.*}}, batched: 96 batch iteration(s) of 3 batch loop(s)
+// REMARK: remark: GEMM not lowered from its record: nest 0 of test2_box: with a pointwise record, A must read two loops, B two, and one of them both; and read as a batched GEMM: every loop of the nest is a batch loop and each of its iterations is one multiply-accumulate (an element-wise nest: a GEMM of 1 x 1 x 1 per iteration), which is lowered only with scalar-elementwise=true
 // REMARK: remark: GEMM 1x1x1 of nest 0 of once_const lowered from its record as 1 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic; J has one value and no loop; K has one value and no loop)
 // REMARK: remark: GEMM 8x8x8 of nest 0 of d8 lowered from its record as {{[0-9]+}} exact region(s) (formulas: {{.*}}; I counted over two loops; J counted over two loops; K counted over two loops; 2 loop(s) that repeat the GEMM kept around the tiles){{.*}}the enclosing loops run it 4 time(s)
-// REMARK: remark: GEMM 1x1x1 of nest 0 of ewise2 lowered from its record as 1 exact region(s) (formulas: {{.*}}; every loop of the nest a batch loop, one multiply-accumulate per iteration in the nest's order){{.*}}, batched: 24 batch iteration(s) of 2 batch loop(s)
-// REMARK: remark: GEMM not lowered from its record: nest 0 of ewise4: the record has 4 batch levels, and the lowering keeps one to three batch loops
+// REMARK: remark: GEMM not lowered from its record: nest 0 of ewise2: every loop of the nest is a batch loop and each of its iterations is one multiply-accumulate (an element-wise nest: a GEMM of 1 x 1 x 1 per iteration), which is lowered only with scalar-elementwise=true
+// REMARK: remark: GEMM not lowered from its record: nest 0 of ewise4: every loop of the nest is a batch loop and each of its iterations is one multiply-accumulate (an element-wise nest: a GEMM of 1 x 1 x 1 per iteration), which is lowered only with scalar-elementwise=true
 // REMARK: remark: GEMM 7x6x6 of nest 0 of rows lowered from its record as {{[0-9]+}} exact region(s) (scatter-add: C's address re-emitted at run time, with collisions
 // REMARK: remark: GEMM not lowered from its record: nest 0 of r1_tileread: a loop of the nest has no constant bounds, a step other than 1, or results; and read as a batched GEMM: batch loop 0 of the nest is no affine.for of constant bounds and step 1 that runs
 // REMARK: remark: GEMM not lowered from its record: nest 0 of r1_empty: a loop of the nest has no constant bounds, a step other than 1, or results; and read as a batched GEMM: the windows of batch loop 0 of the nest are not all one range: the window at the tile 8 is empty, [8, 7)
@@ -73,11 +78,6 @@
 // C's window of that iteration; J in two tiles.
 // IR:       #[[ROW:map[0-9]*]] = affine_map<(d0) -> (d0 * 6)>
 // IR:       #[[CELL:map[0-9]*]] = affine_map<(d0) -> (d0)>
-// @test2_box: the element offsets of A[i + j - 2k][i + j + k] in 15 x 16, of
-// B[i + j + k][i + 2j + k] in 16 x 21 and of C[i + j - 2k][i + 2j + k] in 15 x 21.
-// IR:       #[[A:map[0-9]*]] = affine_map<(d0, d1, d2) -> (d0 * 17 + d1 * 17 - d2 * 31)>
-// IR:       #[[B:map[0-9]*]] = affine_map<(d0, d1, d2) -> (d0 * 22 + d1 * 23 + d2 * 22)>
-// IR:       #[[C:map[0-9]*]] = affine_map<(d0, d1, d2) -> (d0 * 22 + d1 * 23 - d2 * 41)>
 // IR-LABEL: func.func @r1_adjacent
 // IR-NEXT:  affine.for %[[I:.*]] = 0 to 7 {
 // IR-NEXT:    %[[AT:.*]] = affine.apply #[[ROW]](%[[I]])
@@ -88,17 +88,9 @@
 // IR:         systolic.matmul_tile {{.*}} m = 1 n = 2 k = 6
 // IR-NOT:     affine.for
 // IR-LABEL: func.func @test2_box
-// IR-NEXT:  affine.for %[[TI:.*]] = 2 to 10 {
-// IR-NEXT:    affine.for %[[TJ:.*]] = 0 to 6 {
-// IR-NEXT:      affine.for %[[TK:.*]] = 0 to 2 {
-// IR-NEXT:        %[[OA:.*]] = affine.apply #[[A]](%[[TI]], %[[TJ]], %[[TK]])
-// IR-NEXT:        memref.reinterpret_cast %{{.*}} to offset: [%[[OA]]], sizes: [1, 1], strides: [1, 1] : memref<15x16xf32>
-// IR:             %[[OB:.*]] = affine.apply #[[B]](%[[TI]], %[[TJ]], %[[TK]])
-// IR-NEXT:        memref.reinterpret_cast %{{.*}} to offset: [%[[OB]]], sizes: [1, 1], strides: [1, 1] : memref<16x21xf32>
-// IR:             %[[OC:.*]] = affine.apply #[[C]](%[[TI]], %[[TJ]], %[[TK]])
-// IR-NEXT:        memref.reinterpret_cast %{{.*}} to offset: [%[[OC]]], sizes: [1, 1], strides: [1, 1] : memref<15x21xf32>
-// IR:             systolic.matmul_tile {{.*}} m = 1 n = 1 k = 1
-// IR-NOT:         systolic.matmul_tile
+// IR:       affine.for %{{.*}} = 2 to 10 {
+// IR:       arith.mulf
+// IR-NOT:   systolic.matmul_tile
 // IR-LABEL: func.func @once_const
 // IR-NEXT:  memref.reinterpret_cast %{{.*}} to offset: [4], sizes: [1, 1], strides: [1, 1] : memref<2x4xf32>
 // IR:       memref.reinterpret_cast %{{.*}} to offset: [0], sizes: [1, 1], strides: [1, 1] : memref<1x4xf32>
@@ -109,15 +101,50 @@
 // IR-NEXT:    affine.for %{{.*}} = 0 to 2 {
 // IR:           systolic.matmul_tile {{.*}} m = 8 n = 8 k = 8
 // IR-LABEL: func.func @ewise2
-// IR-NEXT:  affine.for %{{.*}} = 0 to 4 {
-// IR-NEXT:    affine.for %{{.*}} = 0 to 6 {
-// IR:           systolic.matmul_tile {{.*}} m = 1 n = 1 k = 1
-// @ewise4 and the nests refused under their own records are as they were.
+// IR:       arith.mulf
+// IR-NOT:   systolic.matmul_tile
+// The element-wise nests, above and @ewise4, and the nests refused under their own records are
+// as they were.
 // IR-LABEL: func.func @ewise4
 // IR:       arith.mulf
 // IR-LABEL: func.func @r1_tileread
 // IR:       affine.for %{{.*}} = 0 to 7 step 4 {
 // IR:       arith.mulf
+//
+// With scalar-elementwise=true: the element-wise nests of three loops at most are lowered, one
+// multiply-accumulate per iteration; the others are what they were without it.
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/lower_from_records_batches.json report=true scalar-elementwise=true" -o %t.ew.mlir 2>&1 | FileCheck %s --check-prefix=SCALAR
+// SCALAR: remark: GEMM 1x6x6 of nest 0 of r1_adjacent lowered from its record as 2 exact region(s)
+// SCALAR: remark: GEMM 1x1x1 of nest 0 of test2_box lowered from its record as 1 exact region(s) (formulas: {{.*}}; I has one value and no loop; J has one value and no loop; K has one value and no loop; every loop of the nest a batch loop, one multiply-accumulate per iteration in the nest's order){{.*}}, batched: 96 batch iteration(s) of 3 batch loop(s)
+// SCALAR: remark: GEMM 1x1x1 of nest 0 of once_const lowered from its record as 1 exact region(s)
+// SCALAR: remark: GEMM 8x8x8 of nest 0 of d8 lowered from its record
+// SCALAR: remark: GEMM 1x1x1 of nest 0 of ewise2 lowered from its record as 1 exact region(s) (formulas: {{.*}}; every loop of the nest a batch loop, one multiply-accumulate per iteration in the nest's order){{.*}}, batched: 24 batch iteration(s) of 2 batch loop(s)
+// SCALAR: remark: GEMM not lowered from its record: nest 0 of ewise4: the record has 4 batch levels, and the lowering keeps one to three batch loops
+// RUN: FileCheck %s --check-prefix=SCALARIR --input-file=%t.ew.mlir
+// @test2_box: the element offsets of A[i + j - 2k][i + j + k] in 15 x 16, of
+// B[i + j + k][i + 2j + k] in 16 x 21 and of C[i + j - 2k][i + 2j + k] in 15 x 21.
+// SCALARIR:       #[[A:map[0-9]*]] = affine_map<(d0, d1, d2) -> (d0 * 17 + d1 * 17 - d2 * 31)>
+// SCALARIR:       #[[B:map[0-9]*]] = affine_map<(d0, d1, d2) -> (d0 * 22 + d1 * 23 + d2 * 22)>
+// SCALARIR:       #[[C:map[0-9]*]] = affine_map<(d0, d1, d2) -> (d0 * 22 + d1 * 23 - d2 * 41)>
+// SCALARIR-LABEL: func.func @test2_box
+// SCALARIR-NEXT:  affine.for %[[TI:.*]] = 2 to 10 {
+// SCALARIR-NEXT:    affine.for %[[TJ:.*]] = 0 to 6 {
+// SCALARIR-NEXT:      affine.for %[[TK:.*]] = 0 to 2 {
+// SCALARIR-NEXT:        %[[OA:.*]] = affine.apply #[[A]](%[[TI]], %[[TJ]], %[[TK]])
+// SCALARIR-NEXT:        memref.reinterpret_cast %{{.*}} to offset: [%[[OA]]], sizes: [1, 1], strides: [1, 1] : memref<15x16xf32>
+// SCALARIR:             %[[OB:.*]] = affine.apply #[[B]](%[[TI]], %[[TJ]], %[[TK]])
+// SCALARIR-NEXT:        memref.reinterpret_cast %{{.*}} to offset: [%[[OB]]], sizes: [1, 1], strides: [1, 1] : memref<16x21xf32>
+// SCALARIR:             %[[OC:.*]] = affine.apply #[[C]](%[[TI]], %[[TJ]], %[[TK]])
+// SCALARIR-NEXT:        memref.reinterpret_cast %{{.*}} to offset: [%[[OC]]], sizes: [1, 1], strides: [1, 1] : memref<15x21xf32>
+// SCALARIR:             systolic.matmul_tile {{.*}} m = 1 n = 1 k = 1
+// SCALARIR-NOT:         systolic.matmul_tile
+// SCALARIR-LABEL: func.func @once_const
+// SCALARIR-LABEL: func.func @ewise2
+// SCALARIR-NEXT:  affine.for %{{.*}} = 0 to 4 {
+// SCALARIR-NEXT:    affine.for %{{.*}} = 0 to 6 {
+// SCALARIR:           systolic.matmul_tile {{.*}} m = 1 n = 1 k = 1
+// SCALARIR-LABEL: func.func @ewise4
+// SCALARIR:       arith.mulf
 //
 // The windows, under @r1_adjacent's record: an overlap, a value left out, an empty window, tile
 // loops that are not directly around their windows.
@@ -146,7 +173,8 @@
 // The record by itself. Each function is one line of the file, @r1_adjacent's line 2 and
 // @test2_box's line 3. A record that says more than that outputs may share a cell has neither
 // reading; one that is no box has none; a pointwise record whose coordinates are not verified
-// over the scope keeps its first reading, which does not take this nest, and has no second.
+// over the scope keeps its first reading, which does not take this nest, and has no second
+// (with scalar-elementwise=true, so that it is the record that is refused and not the policy).
 // RUN: sed '2s/"refusals":\["two logical outputs may share a cell of C/"refusals":["another reason","two logical outputs may share a cell of C/' %S/Inputs/lower_from_records_batches.json > %t.more.json
 // RUN: not cmp -s %S/Inputs/lower_from_records_batches.json %t.more.json
 // RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.more.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=MORE
@@ -157,12 +185,13 @@
 // NOBOX: remark: GEMM not lowered from its record: nest 0 of r1_adjacent: the record's domain is no box{{$}}
 // RUN: sed '3s/"logical_tier":"SYMBOLIC"/"logical_tier":"PROPOSED"/' %S/Inputs/lower_from_records_batches.json > %t.logical.json
 // RUN: not cmp -s %S/Inputs/lower_from_records_batches.json %t.logical.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.logical.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=LOGICAL
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.logical.json report=true scalar-elementwise=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=LOGICAL
 // LOGICAL: remark: GEMM not lowered from its record: nest 0 of test2_box: with a pointwise record, A must read two loops, B two, and one of them both{{$}}
-// A view of the pointwise record that is not the nest's index (C's row with j twice).
+// A view of the pointwise record that is not the nest's index (C's row with j twice), with the
+// option: the element-wise reading compares the record's views with the nest's indices too.
 // RUN: sed '3s/"form":"level0 + level1 - 2\*level2"/"form":"level0 + 2*level1 - 2*level2"/; 3s/{"coefficient":1,"level":1},{"coefficient":-2,"level":2}/{"coefficient":2,"level":1},{"coefficient":-2,"level":2}/' %S/Inputs/lower_from_records_batches.json > %t.view.json
 // RUN: not cmp -s %S/Inputs/lower_from_records_batches.json %t.view.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.view.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=VIEW
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.view.json report=true scalar-elementwise=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=VIEW
 // VIEW: remark: GEMM not lowered from its record: nest 0 of test2_box: with a pointwise record, A must read two loops, B two, and one of them both; and read as a batched GEMM: dimension 0 of the record's view of {{[AC]}} is not the nest's index
 
 func.func @r1_adjacent(%A: memref<7x6xf32> {llvm.noalias}, %B: memref<6x6xf32> {llvm.noalias}, %C: memref<12xf32> {llvm.noalias}) {

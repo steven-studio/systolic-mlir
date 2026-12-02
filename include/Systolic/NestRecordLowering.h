@@ -74,6 +74,10 @@
 //             The loops stay where they are, three at most, and each of their iterations is
 //             one multiply-accumulate, a GEMM with M = N = K = 1 whose operands are the
 //             elements the record's closed forms name. The iterations run in the nest's order.
+//             Only with RecordDrivenOptions::allowScalarElementwise (the pass's
+//             scalar-elementwise, off by default): the nest has no reduction for an array to
+//             run, and every iteration costs an invocation. Without it the nest is left as it
+//             is, and the remark says so.
 //   ordered output batches    A box whose only refusal is that two logical outputs may share a
 //             cell of C, on a nest whose loops the scatter-add does not read (a tiling:
 //             for ii = 0; ii < 7; ii += 4, then for i = ii; i < min(ii + 4, 7)). The record's
@@ -207,10 +211,13 @@ struct RecordDrivenGemm {
 constexpr int64_t kDefaultRecordTableBudget = int64_t(1) << 20;
 
 /// The GEMM of the nest whose outermost loop is `anchor`, from its record in `file`, or a
-/// refusal in `why` that names the nest once it is found. Nothing is changed.
+/// refusal in `why` that names the nest once it is found. Nothing is changed. A record whose
+/// every loop is a batch loop and whose I, J and K have one value each (an element-wise nest:
+/// one multiply-accumulate per iteration) is taken only with `allowScalarElementwise`
+/// (RecordDrivenOptions::allowScalarElementwise), and refused with that reason without it.
 FailureOr<RecordDrivenGemm> analyzeRecordDrivenNest(const NestRecordFile &file, const BoundNests &bound,
                                                     Operation *anchor, unsigned indexWidth, int64_t tableBudget,
-                                                    std::string &why);
+                                                    bool allowScalarElementwise, std::string &why);
 
 } // namespace mlir::systolic
 

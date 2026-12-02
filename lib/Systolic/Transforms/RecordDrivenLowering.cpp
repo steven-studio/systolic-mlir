@@ -269,7 +269,7 @@ struct RecordDriven : RecordDrivenOptions {
     for (Operation *loop : drivenNests) {
       std::string why;
       FailureOr<mlir::systolic::RecordDrivenGemm> driven = mlir::systolic::analyzeRecordDrivenNest(
-          *records, bound, loop, indexWidth, recordTableBudget, why);
+          *records, bound, loop, indexWidth, recordTableBudget, allowScalarElementwise, why);
       // A refusal is said where the research found a multiply-accumulate in the nest (its
       // record has a GEMM), or always with sayAll (report=true in the records mode); other
       // loops stay as they are, silently.
