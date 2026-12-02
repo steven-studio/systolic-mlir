@@ -15,5 +15,5 @@
 // RUN:   | FileCheck %s --check-prefix=SOLVER
 // SOLVER: sources: the checker reads no search code, and one file sets verdicts
 // SOLVER: test binary: the rational solver is linked, and no LLVM solver code
-// SOLVER: production: rational solver not linked, LLVM Simplex still in use
+// SOLVER: production: rational solver not linked, and no LLVM Simplex: production decides nothing
 // SOLVER: provenance: a rational query ran the tableau and the checker

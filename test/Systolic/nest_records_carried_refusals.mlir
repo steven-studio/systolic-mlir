@@ -9,7 +9,7 @@
 // the loop, and no record makes it read one that is not there.
 //
 // The research tool's own records.
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_carried_refusals.json record-driven=true report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=HONEST
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_carried_refusals.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=HONEST
 // HONEST: remark: GEMM not lowered from its record: nest 0 of start_dynamic: the record's status is NOT_VERIFIED
 // HONEST: remark: GEMM not lowered from its record: nest 0 of step_dynamic: the record's status is NOT_VERIFIED
 // HONEST: remark: GEMM not lowered from its record: nest 0 of last_value_read: a loop of the nest (scf.for) carries values from one iteration to the next (iter_args), and the record's lowering takes of them an index started at a constant and stepped by a constant only: value 0 has its last value read by the code after the loop, and the lowering would remove the loop that makes it
@@ -26,7 +26,7 @@
 // HONEST-NOT: remark:
 //
 // Every nest stays as written: no tile is made.
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_carried_refusals.json record-driven=true" | FileCheck %s --check-prefix=KEPT --implicit-check-not=systolic.matmul_tile
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_carried_refusals.json" | FileCheck %s --check-prefix=KEPT --implicit-check-not=systolic.matmul_tile
 // KEPT-LABEL: func.func @start_dynamic(
 // KEPT: {{iter_args|scf\.while}}
 // KEPT-LABEL: func.func @step_dynamic(
@@ -56,35 +56,35 @@
 //
 // A verified record on the nest's own binding: the lowering's own reading of the loop refuses.
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_carried_refusals.json transplant-start_dynamic %S/Inputs/nest_records_carried.json offset_iter > %t.startdynamic.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.startdynamic.json record-driven=true" 2>&1 | FileCheck %s --check-prefix=STARTDYNAMIC --implicit-check-not=systolic.matmul_tile
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.startdynamic.json" 2>&1 | FileCheck %s --check-prefix=STARTDYNAMIC --implicit-check-not=systolic.matmul_tile
 // STARTDYNAMIC: remark: GEMM not lowered from its record: nest 0 of start_dynamic: a loop of the nest (scf.for) carries values from one iteration to the next (iter_args), and the record's lowering takes of them an index started at a constant and stepped by a constant only: value 0 starts at a value that is no constant: known only at run time
 // STARTDYNAMIC-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_carried_refusals.json transplant-step_dynamic %S/Inputs/nest_records_carried.json offset_iter > %t.stepdynamic.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.stepdynamic.json record-driven=true" 2>&1 | FileCheck %s --check-prefix=STEPDYNAMIC --implicit-check-not=systolic.matmul_tile
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.stepdynamic.json" 2>&1 | FileCheck %s --check-prefix=STEPDYNAMIC --implicit-check-not=systolic.matmul_tile
 // STEPDYNAMIC: remark: GEMM not lowered from its record: nest 0 of step_dynamic: a loop of the nest (scf.for) carries values from one iteration to the next (iter_args), and the record's lowering takes of them an index started at a constant and stepped by a constant only: value 0 is not stepped by a constant: the loop hands on another value than itself plus or minus a constant
 // STEPDYNAMIC-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_carried_refusals.json transplant-doubled %S/Inputs/nest_records_carried.json offset_iter > %t.doubled.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.doubled.json record-driven=true" 2>&1 | FileCheck %s --check-prefix=DOUBLED --implicit-check-not=systolic.matmul_tile
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.doubled.json" 2>&1 | FileCheck %s --check-prefix=DOUBLED --implicit-check-not=systolic.matmul_tile
 // DOUBLED: remark: GEMM not lowered from its record: nest 0 of doubled: a loop of the nest (scf.for) carries values from one iteration to the next (iter_args), and the record's lowering takes of them an index started at a constant and stepped by a constant only: value 0 is not stepped by a constant: the loop hands on another value than itself plus or minus a constant
 // DOUBLED-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_carried_refusals.json transplant-through_j %S/Inputs/nest_records_carried.json offset_iter > %t.throughj.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.throughj.json record-driven=true" 2>&1 | FileCheck %s --check-prefix=THROUGHJ --implicit-check-not=systolic.matmul_tile
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.throughj.json" 2>&1 | FileCheck %s --check-prefix=THROUGHJ --implicit-check-not=systolic.matmul_tile
 // THROUGHJ: remark: GEMM not lowered from its record: nest 0 of through_j: a loop of the nest (scf.for) carries values from one iteration to the next (iter_args), and the record's lowering takes of them an index started at a constant and stepped by a constant only: value 0 is not stepped by a constant: the loop hands on another value than itself plus or minus a constant
 // THROUGHJ-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_carried_refusals.json transplant-with_reduction %S/Inputs/nest_records_carried.json offset_iter > %t.withreduction.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.withreduction.json record-driven=true" 2>&1 | FileCheck %s --check-prefix=WITHREDUCTION --implicit-check-not=systolic.matmul_tile
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.withreduction.json" 2>&1 | FileCheck %s --check-prefix=WITHREDUCTION --implicit-check-not=systolic.matmul_tile
 // WITHREDUCTION: remark: GEMM not lowered from its record: nest 0 of with_reduction: a loop of the nest (scf.for) carries values from one iteration to the next (iter_args): its reduction is held in a value, not in memory, and the record's lowering takes reductions in memory only
 // WITHREDUCTION-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_carried_refusals.json transplant-while_start_dynamic %S/Inputs/nest_records_carried.json offset_while > %t.whilestartdynamic.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.whilestartdynamic.json record-driven=true" 2>&1 | FileCheck %s --check-prefix=WHILESTARTDYNAMIC --implicit-check-not=systolic.matmul_tile
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.whilestartdynamic.json" 2>&1 | FileCheck %s --check-prefix=WHILESTARTDYNAMIC --implicit-check-not=systolic.matmul_tile
 // WHILESTARTDYNAMIC: remark: GEMM not lowered from its record: nest 0 of while_start_dynamic: a loop of the nest (scf.while) carries 2 values from one iteration to the next, and the record's lowering takes a counting loop, which carries its counter and indices stepped by a constant only: value 1 starts at a value that is no constant: known only at run time; value 0 (index) is stepped by a constant; value 1 (index) is stepped by a constant
 // WHILESTARTDYNAMIC-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_carried_refusals.json transplant-while_forwards_other %S/Inputs/nest_records_carried.json offset_while > %t.whileforwardsother.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.whileforwardsother.json record-driven=true" 2>&1 | FileCheck %s --check-prefix=WHILEFORWARDSOTHER --implicit-check-not=systolic.matmul_tile
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.whileforwardsother.json" 2>&1 | FileCheck %s --check-prefix=WHILEFORWARDSOTHER --implicit-check-not=systolic.matmul_tile
 // WHILEFORWARDSOTHER: remark: GEMM not lowered from its record: nest 0 of while_forwards_other: a loop of the nest (scf.while) carries 2 values from one iteration to the next, and the record's lowering takes a counting loop, which carries its counter and indices stepped by a constant only: value 1 is not handed to the body as it is: scf.condition forwards another value; value 0 (index) is stepped by a constant; value 1 (index) is updated by the loop otherwise
 // WHILEFORWARDSOTHER-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_carried_refusals.json transplant-while_stepped_by_counter %S/Inputs/nest_records_carried.json offset_while > %t.whilesteppedbycounter.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.whilesteppedbycounter.json record-driven=true" 2>&1 | FileCheck %s --check-prefix=WHILESTEPPEDBYCOUNTER --implicit-check-not=systolic.matmul_tile
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.whilesteppedbycounter.json" 2>&1 | FileCheck %s --check-prefix=WHILESTEPPEDBYCOUNTER --implicit-check-not=systolic.matmul_tile
 // WHILESTEPPEDBYCOUNTER: remark: GEMM not lowered from its record: nest 0 of while_stepped_by_counter: a loop of the nest (scf.while) carries 2 values from one iteration to the next, and the record's lowering takes a counting loop, which carries its counter and indices stepped by a constant only: value 1 is not stepped by a constant: the loop hands on another value than itself plus or minus a constant; value 0 (index) is stepped by a constant; value 1 (index) is updated by the loop otherwise
 // WHILESTEPPEDBYCOUNTER-NOT: remark:
 

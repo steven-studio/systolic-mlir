@@ -1,53 +1,59 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
-// Calls whose integer parameters put an accessed row before the array's
-// first element: C[r0 + i][j] with r0 < 0 on a pointer into the middle of
-// the caller's array -- legal C. The front end records each array's run-time
-// row range (leading_min_expr, leading_extent_expr in the interface); the
-// caller-side shim snapshots, restores and checks rows [0, extent) of what
-// the pointer addresses, and the kernel's views start at row 0. So a call
-// whose minimum row is negative -- for any array, read or written -- runs on
-// the CPU, as the function is written; a minimum of 0 or more stays on the
-// FPGA. Checked on the software runtime model (NOT the FPGA), in both
-// lowerings:
-//   - with the hardware mocked: which calls run on the (mocked) FPGA and
-//     which on the CPU, and every row of the caller's arrays equal to the
-//     program compiled by clang alone;
-//   - with an invocation failing (SOFT_RUNTIME_FAULT): the call is redone on
-//     the CPU from the original arrays, and rows before the pointer must not
-//     keep the kernel's partial sums or be added to twice;
-//   - with --verify: the calls that ran on the FPGA are verified, the others
-//     say so on stderr, and nothing writes outside the shim's copies.
+// Refusal only. Calls whose integer parameters put an accessed row before the
+// array's first element: C[r0 + i][j] with r0 < 0 on a pointer into the middle
+// of the caller's array -- legal C -- and, in the same functions, calls whose
+// rows are all at 0 or after. Where a view begins is known only when the
+// function is called, and gemm-opt verifies nothing of such a nest: its record
+// is NOT_VERIFIED (no sampled point has events for the group), its systolic
+// target makes no contract of it, and the lowering leaves every nest it was
+// not handed. Two layers, and each can only refuse: no function of this file
+// is offloaded, by either submission mode, whatever the sign of the offset.
+// (The legacy frontend this project had offloaded all five and sent the calls
+// with a negative row to the CPU at run time; that none is offloaded here is
+// a known gap of the records, not an error.)
 //
-// RUN: %systolic-cc --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// What is checked is that the refusal is safe: every function stays as
+// written, compiled by clang; no kernel and no shim is made; every GEMM runs
+// on the CPU and says so, even when the software runtime model claims to be
+// the FPGA (SOFT_RUNTIME_MOCK_HARDWARE=1) and when it is told to fail an
+// invocation (SOFT_RUNTIME_FAULT: there is none to fail); every row of the
+// caller's arrays, those before the pointer among them, equals the program
+// compiled by clang alone; and with --verify there is nothing to compare and
+// no mismatch. Software runtime model (NOT the FPGA).
+//
+// The records are Inputs/negoffset.json, as gemm-opt writes them of this file
+// (Inputs/README.md).
+//
+// Nothing is left of an earlier compile into the same directories.
+// RUN: rm -rf %t.systolic %t.a.systolic %t.v.systolic
+// RUN: %systolic-cc --nest-records %S/Inputs/negoffset.json --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: FileCheck %s --check-prefix=HANDOFF --input-file=%t.systolic/15-handoff.txt
+// RUN: FileCheck %s --check-prefix=REMARKS --input-file=%t.systolic/20-remarks.txt
+// RUN: not grep "systolic.matmul_tile" %t.systolic/20-systolic.mlir
+// RUN: not ls %t.systolic/30-kernels.mlir %t.systolic/70-kernels.o %t.systolic/85-shim.c
 // RUN: %host-cc -std=c11 %s -o %t.cpu
 // RUN: %t.cpu > %t.cpu.out
 //
+// RUN: %t > %t.soft
+// RUN: FileCheck %s --check-prefix=HOST --input-file=%t.soft
+// RUN: grep -v '^\[systolic-cc\]' %t.soft | diff %t.cpu.out -
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t > %t.mock
-// RUN: FileCheck %s --check-prefix=MOCK --input-file=%t.mock
+// RUN: FileCheck %s --check-prefix=HOST --input-file=%t.mock
 // RUN: grep -v '^\[systolic-cc\]' %t.mock | diff %t.cpu.out -
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 SOFT_RUNTIME_FAULT=fail SOFT_RUNTIME_FAULT_AT=0 %t | grep -v '^\[systolic-cc\]' | diff %t.cpu.out -
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 SOFT_RUNTIME_FAULT=fail SOFT_RUNTIME_FAULT_AT=1 %t | grep -v '^\[systolic-cc\]' | diff %t.cpu.out -
-// RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 SOFT_RUNTIME_FAULT=fail SOFT_RUNTIME_FAULT_AT=3 %t | grep -v '^\[systolic-cc\]' | diff %t.cpu.out -
 //
-// RUN: %systolic-cc --submission async --fp-reassociation %s -o %t.a > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/negoffset.json --submission async --fp-reassociation --explain %s -o %t.a 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: not ls %t.a.systolic/70-kernels.o
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.a > %t.a.mock
-// RUN: FileCheck %s --check-prefix=MOCK --input-file=%t.a.mock
+// RUN: FileCheck %s --check-prefix=HOST --input-file=%t.a.mock
 // RUN: grep -v '^\[systolic-cc\]' %t.a.mock | diff %t.cpu.out -
-// RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 SOFT_RUNTIME_FAULT=fail SOFT_RUNTIME_FAULT_AT=1 %t.a | grep -v '^\[systolic-cc\]' | diff %t.cpu.out -
-// RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 SOFT_RUNTIME_FAULT=fail SOFT_RUNTIME_FAULT_AT=2 %t.a | grep -v '^\[systolic-cc\]' | diff %t.cpu.out -
-// RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 SOFT_RUNTIME_FAULT=fail SOFT_RUNTIME_FAULT_AT=3 %t.a | grep -v '^\[systolic-cc\]' | diff %t.cpu.out -
 //
-// RUN: %systolic-cc --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
-// RUN: %t.v > %t.v.out 2> %t.v.err
-// RUN: FileCheck %s --check-prefix=VERIFY --input-file=%t.v.err
-// RUN: not grep -i mismatch %t.v.err
+// RUN: %systolic-cc --nest-records %S/Inputs/negoffset.json --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
+// RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.v > %t.v.out 2> %t.v.err
+// RUN: not grep -i -E "verified:|mismatch|ran on the CPU" %t.v.err
 // RUN: grep -v '^\[systolic-cc\]' %t.v.out | diff %t.cpu.out -
-// RUN: %systolic-cc --submission async --fp-reassociation --verify %s -o %t.av > /dev/null 2>&1
-// RUN: %t.av > %t.av.out 2> %t.av.err
-// RUN: FileCheck %s --check-prefix=VERIFY --input-file=%t.av.err
-// RUN: not grep -i mismatch %t.av.err
-// RUN: grep -v '^\[systolic-cc\]' %t.av.out | diff %t.cpu.out -
 
 #include <stdio.h>
 
@@ -153,52 +159,51 @@ int main(void) {
   return 0;
 }
 
-// PLAN-DAG: negoffset.c:{{[0-9]+}}:1: note: 'gemm_rows' is offloaded: 5 systolic tile invocation(s)
-// PLAN-DAG: negoffset.c:{{[0-9]+}}:1: note: 'gemm_arows' is offloaded: 5 systolic tile invocation(s)
-// PLAN-DAG: negoffset.c:{{[0-9]+}}:1: note: 'gemm_back' is offloaded: 5 systolic tile invocation(s)
-// PLAN-DAG: negoffset.c:{{[0-9]+}}:1: note: 'gemm_mixed' is offloaded: 10 systolic tile invocation(s)
-// PLAN-DAG: negoffset.c:{{[0-9]+}}:1: note: 'gemm_two' is offloaded: 5 systolic tile invocation(s)
-// PLAN:     wrote {{.*}} (5 function(s) offloaded
+// PLAN-DAG: negoffset.c:{{[0-9]+}}:1: note: 'gemm_rows' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of gemm_rows__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED: no candidate for the nest: the search is UNKNOWN (no sampled point has events for this group))
+// PLAN-DAG: negoffset.c:{{[0-9]+}}:1: note: 'gemm_arows' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of gemm_arows__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED: no candidate for the nest: the search is UNKNOWN (no sampled point has events for this group))
+// PLAN-DAG: negoffset.c:{{[0-9]+}}:1: note: 'gemm_back' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of gemm_back__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED: no candidate for the nest: the search is UNKNOWN (no sampled point has events for this group))
+// PLAN-DAG: negoffset.c:{{[0-9]+}}:1: note: 'gemm_mixed' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of gemm_mixed__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED: no candidate for the nest: the search is UNKNOWN (no sampled point has events for this group))
+// PLAN-DAG: negoffset.c:{{[0-9]+}}:1: note: 'gemm_two' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of gemm_two__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED: no candidate for the nest: the search is UNKNOWN (no sampled point has events for this group))
+// PLAN-NOT: is offloaded
+// PLAN:     wrote {{.*}} (0 function(s) offloaded
 //
-// MOCK:      [systolic-cc] CPU Executed: GEMM #1
-// MOCK-NEXT: rows -4:
-// MOCK-NEXT: [systolic-cc] CPU Executed: GEMM #2
-// MOCK-NEXT: rows -16:
-// MOCK-NEXT: [systolic-cc] CPU Executed: GEMM #3
-// MOCK-NEXT: rows -24:
-// MOCK-NEXT: [systolic-cc] FPGA Executed: GEMM #4
-// MOCK-NEXT: rows 0:
-// MOCK-NEXT: [systolic-cc] FPGA Executed: GEMM #5
-// MOCK-NEXT: rows 5:
-// MOCK-NEXT: [systolic-cc] CPU Executed: GEMM #6
-// MOCK-NEXT: arows -6:
-// MOCK-NEXT: [systolic-cc] FPGA Executed: GEMM #7
-// MOCK-NEXT: arows 3:
-// MOCK-NEXT: [systolic-cc] CPU Executed: GEMM #8
-// MOCK-NEXT: back 3:
-// MOCK-NEXT: [systolic-cc] FPGA Executed: GEMM #9
-// MOCK-NEXT: back -2:
-// MOCK-NEXT: [systolic-cc] CPU Executed: GEMM #10
-// MOCK-NEXT: [systolic-cc] CPU Executed: GEMM #11
-// MOCK-NEXT: mixed -20:
-// MOCK-NEXT: [systolic-cc] FPGA Executed: GEMM #12
-// MOCK-NEXT: [systolic-cc] FPGA Executed: GEMM #13
-// MOCK-NEXT: mixed -16:
-// MOCK-NEXT: [systolic-cc] CPU Executed: GEMM #14
-// MOCK-NEXT: two 4 -6:
-// MOCK-NEXT: [systolic-cc] FPGA Executed: GEMM #15
-// MOCK-NEXT: two 6 -6:
+// gemm-opt's systolic target: six nests (gemm_mixed has two), and a contract of none.
+// HANDOFF-COUNT-6: __systolic_kernel: no contract: the record's status is NOT_VERIFIED
+// HANDOFF-NOT:     accepted
+// HANDOFF:         // 0 accepted, 6 refused
 //
-// VERIFY:      gemm_rows (negoffset.c:{{[0-9]+}}): ran on the CPU: at these arguments an access reaches a row before the first element of an argument array; nothing to compare
-// VERIFY-NEXT: gemm_rows (negoffset.c:{{[0-9]+}}): ran on the CPU:
-// VERIFY-NEXT: gemm_rows (negoffset.c:{{[0-9]+}}): ran on the CPU:
-// VERIFY-NEXT: gemm_rows (negoffset.c:{{[0-9]+}}): verified: 128 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_rows (negoffset.c:{{[0-9]+}}): verified: 168 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_arows (negoffset.c:{{[0-9]+}}): ran on the CPU:
-// VERIFY-NEXT: gemm_arows (negoffset.c:{{[0-9]+}}): verified: 128 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_back (negoffset.c:{{[0-9]+}}): ran on the CPU:
-// VERIFY-NEXT: gemm_back (negoffset.c:{{[0-9]+}}): verified: 144 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_mixed (negoffset.c:{{[0-9]+}}): ran on the CPU:
-// VERIFY-NEXT: gemm_mixed (negoffset.c:{{[0-9]+}}): verified: 128 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_two (negoffset.c:{{[0-9]+}}): ran on the CPU:
-// VERIFY-NEXT: gemm_two (negoffset.c:{{[0-9]+}}): verified: 128 elements equal the CPU reference (bitwise)
+// The lowering: six nests left, each with the front end's reason, and none lowered.
+// REMARKS-COUNT-6: remark: GEMM not lowered from its record: nest {{[01]}} of gemm_{{[a-z]+}}__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED
+// REMARKS-NOT: lowered from its record as
+//
+// Every GEMM of the run is executed on the host processor: the fifteen of main, in order,
+// whatever the sign of the row offset.
+// HOST:      [systolic-cc] CPU Executed: GEMM #1
+// HOST-NEXT: rows -4:
+// HOST-NEXT: [systolic-cc] CPU Executed: GEMM #2
+// HOST-NEXT: rows -16:
+// HOST-NEXT: [systolic-cc] CPU Executed: GEMM #3
+// HOST-NEXT: rows -24:
+// HOST-NEXT: [systolic-cc] CPU Executed: GEMM #4
+// HOST-NEXT: rows 0:
+// HOST-NEXT: [systolic-cc] CPU Executed: GEMM #5
+// HOST-NEXT: rows 5:
+// HOST-NEXT: [systolic-cc] CPU Executed: GEMM #6
+// HOST-NEXT: arows -6:
+// HOST-NEXT: [systolic-cc] CPU Executed: GEMM #7
+// HOST-NEXT: arows 3:
+// HOST-NEXT: [systolic-cc] CPU Executed: GEMM #8
+// HOST-NEXT: back 3:
+// HOST-NEXT: [systolic-cc] CPU Executed: GEMM #9
+// HOST-NEXT: back -2:
+// HOST-NEXT: [systolic-cc] CPU Executed: GEMM #10
+// HOST-NEXT: [systolic-cc] CPU Executed: GEMM #11
+// HOST-NEXT: mixed -20:
+// HOST-NEXT: [systolic-cc] CPU Executed: GEMM #12
+// HOST-NEXT: [systolic-cc] CPU Executed: GEMM #13
+// HOST-NEXT: mixed -16:
+// HOST-NEXT: [systolic-cc] CPU Executed: GEMM #14
+// HOST-NEXT: two 4 -6:
+// HOST-NEXT: [systolic-cc] CPU Executed: GEMM #15
+// HOST-NEXT: two 6 -6:
+// HOST-NOT:  FPGA Executed

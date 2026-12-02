@@ -1,8 +1,8 @@
 #pragma once
 
 // Standalone P0 analysis: no MLIR/LLVM IR, passes, or lowering dependencies.
-// Uses the same exact arithmetic types as TensorLogicalSpaces.h without
-// depending on or changing the Affine Partitioning implementation.
+// Exact arithmetic (boost::multiprecision integers and rationals), with no
+// dependency on any lowering.
 #include <boost/multiprecision/cpp_int.hpp>
 #include <boost/rational.hpp>
 

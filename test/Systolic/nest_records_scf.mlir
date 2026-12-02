@@ -1,30 +1,23 @@
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_scf.json record-driven=true report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_scf.json record-driven=true" | FileCheck %s --check-prefix=TILES
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_scf.json record-driven=true" --lower-systolic-matmul-tile-to-fpga=async=true | FileCheck %s --check-prefix=ASYNC
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_scf.json record-driven=true" --lower-systolic-matmul-tile-to-fpga | FileCheck %s --check-prefix=SYNC
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_scf.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=STAGE2
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=OFF
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="report=true" | FileCheck %s --check-prefix=OFFIR
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_scf.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_scf.json" | FileCheck %s --check-prefix=TILES
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_scf.json" --lower-systolic-matmul-tile-to-fpga=async=true | FileCheck %s --check-prefix=ASYNC
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_scf.json" --lower-systolic-matmul-tile-to-fpga | FileCheck %s --check-prefix=SYNC
 //
 // GEMMs written with scf.for, lowered from their records (stage 3 of
 // docs/GENERALIZED_GEMM_SCOPE.md, on scf.for loops): memref.load and memref.store, the loops'
 // bounds and steps arith.constant values defined before the nest (in @scf_inside, each in the
-// body of the loop around). The production recognizer reads affine loops only and finds no
-// GEMM here; the research recognizer verifies the nests, and the lowering takes them from
-// their records as it takes affine.for nests (Systolic/NestRecordLowering.h): by the record's
-// closed forms of the views, each checked against the nest's own index arithmetic, or, where
-// the research has no affine closed form, by tables of the nest's addresses. The first three
-// functions are one GEMM written with scf.for, with affine.for and affine.load (stage 2: the
-// recognizer and its record), and with affine.for and memref.load.
-// Inputs/nest_records_scf.json is what generalized-gemm-nest-report says of this file (every
-// pair of roots authorized, 64-bit index), written and checked by
-// research/generalized-gemm/test/fuzz/nest_gate_records.py. The functions are
-// nest_scf_e2e.py's, which runs them and compares every result with the original program's;
-// nest_records_scf_refusals.mlir has the refusals.
+// body of the loop around). The recognizer that wrote the records verifies the nests, and the
+// lowering takes them from their records as it takes affine.for nests
+// (Systolic/NestRecordLowering.h): by the record's closed forms of the views, each checked
+// against the nest's own index arithmetic, or, where the record has no affine closed form, by
+// tables of the nest's addresses. The first three functions are one GEMM written with
+// scf.for, with affine.for and affine.load, and with affine.for and memref.load.
+// Inputs/nest_records_scf.json is a file of records of this file's nests (every pair of roots
+// authorized, 64-bit index), as the recognizer wrote it. nest_records_scf_refusals.mlir has
+// the refusals.
 //
-// REMARK: remark: nest record agrees: nest 0 of scf_twin_affine
-// REMARK: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
 // REMARK: remark: GEMM 16x8x12 of nest 0 of scf_gemm lowered from its record as 5 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic)
+// REMARK: remark: GEMM 16x8x12 of nest 0 of scf_twin_affine lowered from its record as 5 exact region(s) (formulas:
 // REMARK: remark: GEMM 16x8x12 of nest 0 of scf_twin_memref lowered from its record as 5 exact region(s) (formulas:
 // REMARK: remark: GEMM 16x8x12 of nest 0 of scf_inside lowered from its record as 5 exact region(s) (formulas:
 // REMARK: remark: GEMM 16x8x12 of nest 0 of scf_transposed lowered from its record as 5 exact region(s) (formulas:
@@ -170,24 +163,6 @@
 // SYNC-LABEL: func.func @scf_strict
 // SYNC-NOT: llvm.call
 //
-// Without record-driven, stage 2 alone: the recognizer's GEMM in @scf_twin_affine, nothing
-// from a record. Without records, the recognizer alone; the scf.for nests stay as written.
-// STAGE2: remark: nest record agrees: nest 0 of scf_twin_affine
-// STAGE2: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
-// STAGE2-NOT: from its record
-// OFF: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
-// OFF-NOT: {{nest record|from its record}}
-// OFFIR-LABEL: func.func @scf_gemm
-// OFFIR-NOT: systolic.matmul_tile
-// OFFIR: scf.for
-// OFFIR-LABEL: func.func @scf_twin_affine
-// OFFIR-COUNT-5: systolic.matmul_tile
-// OFFIR-LABEL: func.func @scf_twin_memref
-// OFFIR-NOT: systolic.matmul_tile
-// OFFIR: affine.for
-// OFFIR-LABEL: func.func @scf_inside
-// OFFIR-NOT: systolic.matmul_tile
-// OFFIR: scf.for
 func.func @scf_gemm(%a: memref<16x12xf32>, %b: memref<12x8xf32>, %c: memref<16x8xf32> {llvm.noalias}) {
   %ilo0 = arith.constant 0 : index
   %ihi0 = arith.constant 16 : index

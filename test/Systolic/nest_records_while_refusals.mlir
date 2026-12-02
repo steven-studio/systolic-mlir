@@ -13,7 +13,7 @@
 // loop, a reduction carried in a value), the alias gate, the floating-point contract, three nests
 // the research verifies and the lowering does not read as counting loops (arithmetic in the before
 // region, a carried invariant, a counter of type i64), and a second carried induction, taken.
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_while_refusals.json record-driven=true report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=HONEST
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_while_refusals.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=HONEST
 // HONEST: remark: GEMM not lowered from its record: nest 0 of no_step: the record's status is NOT_VERIFIED: no claim was made about the nest: the gate is UNKNOWN (no termination certificate)
 // HONEST: remark: GEMM not lowered from its record: nest 0 of always: the record's status is NOT_VERIFIED
 // HONEST: remark: GEMM not lowered from its record: nest 0 of compares_other: the record's status is NOT_VERIFIED
@@ -46,7 +46,7 @@
 // HONEST-NOT: remark:
 //
 // Every nest stays as written: no tile is made, and each scf.while is still there.
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_while_refusals.json record-driven=true" | FileCheck %s --check-prefix=KEPT --implicit-check-not=systolic.matmul_tile
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_while_refusals.json" | FileCheck %s --check-prefix=KEPT --implicit-check-not=systolic.matmul_tile
 // KEPT-LABEL: func.func @no_step(
 // KEPT: scf.while
 // KEPT: scf.while
@@ -166,95 +166,95 @@
 //
 // Transplants: every check on the record passes, and the nest's own shape refuses.
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-no_step %S/Inputs/nest_records_while.json whl_gemm > %t.nostep.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.nostep.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=NOSTEP
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.nostep.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=NOSTEP
 // NOSTEP: remark: GEMM not lowered from its record: nest 0 of no_step: a loop of the nest (scf.while) does not step its counter by 1: its after region yields another value than counter + 1
 // NOSTEP-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-always %S/Inputs/nest_records_while.json whl_gemm > %t.always.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.always.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ALWAYS
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.always.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ALWAYS
 // ALWAYS: remark: GEMM not lowered from its record: nest 0 of always: a loop of the nest (scf.while) does not go on while its counter is below a bound
 // ALWAYS-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-compares_other %S/Inputs/nest_records_while.json whl_gemm > %t.comparesother.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.comparesother.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=COMPARESOTHER
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.comparesother.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=COMPARESOTHER
 // COMPARESOTHER: remark: GEMM not lowered from its record: nest 0 of compares_other: a loop of the nest (scf.while) does not go on while its counter is below a bound
 // COMPARESOTHER-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-condition_other %S/Inputs/nest_records_while.json whl_gemm > %t.conditionother.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.conditionother.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=CONDITIONOTHER
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.conditionother.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=CONDITIONOTHER
 // CONDITIONOTHER: remark: GEMM not lowered from its record: nest 0 of condition_other: a loop of the nest (scf.while) does not go on by one comparison of its counter with a constant
 // CONDITIONOTHER-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-swapped_wrong %S/Inputs/nest_records_while.json whl_gemm > %t.swappedwrong.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.swappedwrong.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SWAPPEDWRONG
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.swappedwrong.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SWAPPEDWRONG
 // SWAPPEDWRONG: remark: GEMM not lowered from its record: nest 0 of swapped_wrong: a loop of the nest (scf.while) does not go on while its counter is below a bound
 // SWAPPEDWRONG-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-eq_bound %S/Inputs/nest_records_while.json whl_gemm > %t.eqbound.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.eqbound.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=EQBOUND
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.eqbound.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=EQBOUND
 // EQBOUND: remark: GEMM not lowered from its record: nest 0 of eq_bound: a loop of the nest (scf.while) does not go on while its counter is below a bound
 // EQBOUND-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-step2 %S/Inputs/nest_records_while.json whl_gemm > %t.steptwo.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.steptwo.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=STEPTWO
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.steptwo.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=STEPTWO
 // STEPTWO: remark: GEMM not lowered from its record: nest 0 of step2: a loop of the nest (scf.while) does not step its counter by 1: its after region yields another value than counter + 1
 // STEPTWO-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-step2_first %S/Inputs/nest_records_while.json whl_gemm > %t.steptwofirst.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.steptwofirst.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=STEPTWOFIRST
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.steptwofirst.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=STEPTWOFIRST
 // STEPTWOFIRST: remark: GEMM not lowered from its record: nest 0 of step2_first: a loop of the nest (scf.while) does not step its counter by 1: its after region yields another value than counter + 1
 // STEPTWOFIRST-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-down %S/Inputs/nest_records_while.json whl_gemm > %t.down.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.down.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=DOWN
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.down.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=DOWN
 // DOWN: remark: GEMM not lowered from its record: nest 0 of down: a loop of the nest (scf.while) does not step its counter by 1: its after region yields another value than counter + 1
 // DOWN-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-sle %S/Inputs/nest_records_while.json whl_gemm > %t.sle.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.sle.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SLE
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.sle.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SLE
 // SLE: remark: GEMM not lowered from its record: nest 0 of sle: a loop of the nest (scf.while) does not go on while its counter is below a bound
 // SLE-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-out_of_bounds %S/Inputs/nest_records_while.json whl_gemm > %t.outofbounds.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.outofbounds.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=OUTOFBOUNDS
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.outofbounds.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=OUTOFBOUNDS
 // OUTOFBOUNDS: remark: GEMM not lowered from its record: nest 0 of out_of_bounds: A is read out of bounds along dimension 1
 // OUTOFBOUNDS-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-before_store %S/Inputs/nest_records_while.json whl_gemm > %t.beforestore.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.beforestore.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=BEFORESTORE
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.beforestore.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=BEFORESTORE
 // BEFORESTORE: remark: GEMM not lowered from its record: nest 0 of before_store: a loop of the nest (scf.while) computes more in its before region than one comparison of its counter (memref.store), and a counting loop's holds that comparison and constants
 // BEFORESTORE-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-second_write %S/Inputs/nest_records_while.json whl_gemm > %t.secondwrite.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.secondwrite.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SECONDWRITE
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.secondwrite.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SECONDWRITE
 // SECONDWRITE: remark: GEMM not lowered from its record: nest 0 of second_write: the loop body is not one multiply-accumulate: 3 loads, 2 stores, 1 multiplications, 1 additions
 // SECONDWRITE-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-result_used %S/Inputs/nest_records_while.json whl_gemm > %t.resultused.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.resultused.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=RESULTUSED
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.resultused.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=RESULTUSED
 // RESULTUSED: remark: GEMM not lowered from its record: nest 0 of result_used: a loop of the nest (scf.while) gives its counter's last value to the code after it, and the lowering would remove the loop that makes it
 // RESULTUSED-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-inner_result_used %S/Inputs/nest_records_while.json whl_gemm > %t.innerresult.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.innerresult.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=INNERRESULT
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.innerresult.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=INNERRESULT
 // INNERRESULT: remark: GEMM not lowered from its record: nest 0 of inner_result_used: the nest is no perfect band: a loop's body holds more than the next loop and constants and the step of its counter
 // INNERRESULT-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-dynamic %S/Inputs/nest_records_while.json whl_gemm > %t.dynamic.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.dynamic.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=DYNAMIC
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.dynamic.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=DYNAMIC
 // DYNAMIC: remark: GEMM not lowered from its record: nest 0 of dynamic: a loop of the nest (scf.while) compares its counter with a bound that is no constant: known only at run time
 // DYNAMIC-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-dynamic_init %S/Inputs/nest_records_while.json whl_gemm > %t.dynamicinit.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.dynamicinit.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=DYNAMICINIT
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.dynamicinit.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=DYNAMICINIT
 // DYNAMICINIT: remark: GEMM not lowered from its record: nest 0 of dynamic_init: a loop of the nest (scf.while) starts its counter at a value that is no constant: known only at run time
 // DYNAMICINIT-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-forwards_other %S/Inputs/nest_records_while.json whl_gemm > %t.forwards.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.forwards.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=FORWARDS
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.forwards.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=FORWARDS
 // FORWARDS: remark: GEMM not lowered from its record: nest 0 of forwards_other: a loop of the nest (scf.while) does not hand its counter to its body as it is: scf.condition forwards another value
 // FORWARDS-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-unsigned_negative %S/Inputs/nest_records_while.json whl_gemm > %t.unsigned.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.unsigned.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNSIGNED
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.unsigned.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNSIGNED
 // UNSIGNED: remark: GEMM not lowered from its record: nest 0 of unsigned_negative: a loop of the nest (scf.while) compares its counter with its bound unsigned, and one of them is negative
 // UNSIGNED-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-unsigned_negative_upper %S/Inputs/nest_records_while.json whl_gemm > %t.unsignedupper.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.unsignedupper.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNSIGNEDUPPER
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.unsignedupper.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNSIGNEDUPPER
 // UNSIGNEDUPPER: remark: GEMM not lowered from its record: nest 0 of unsigned_negative_upper: a loop of the nest (scf.while) compares its counter with its bound unsigned, and one of them is negative
 // UNSIGNEDUPPER-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-ne_below %S/Inputs/nest_records_while.json whl_gemm > %t.nebelow.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.nebelow.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=NEBELOW
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.nebelow.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=NEBELOW
 // NEBELOW: remark: GEMM not lowered from its record: nest 0 of ne_below: a loop of the nest (scf.while) goes on while its counter differs from a bound below its start: it does not stop at the bound
 // NEBELOW-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-accumulator %S/Inputs/nest_records_while.json whl_gemm > %t.accumulator.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.accumulator.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ACCUMULATOR
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.accumulator.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ACCUMULATOR
 // ACCUMULATOR: remark: GEMM not lowered from its record: nest 0 of accumulator: a loop of the nest (scf.while) carries 2 values from one iteration to the next, and the record's lowering takes a counting loop, which carries its counter and indices stepped by a constant only: value 1 has type f32, and the record's lowering takes a carried index only; value 0 (index) is stepped by a constant; value 1 (f32) is updated by the loop: a reduction or datum held in a value, not in memory
 // ACCUMULATOR-NOT: remark:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_while_refusals.json transplant-no_carried %S/Inputs/nest_records_while.json whl_gemm > %t.nocarried.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.nocarried.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=NOCARRIED
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.nocarried.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=NOCARRIED
 // NOCARRIED: remark: GEMM not lowered from its record: nest 0 of no_carried: a loop of the nest (scf.while) carries no value from one iteration to the next: it has no counter, and the record's lowering takes a counting loop
 // NOCARRIED-NOT: remark:
 // The inner loop yields its counter unchanged: it never ends.

@@ -6,8 +6,6 @@
 // RUN: %cfront %s -o %t.mlir
 // RUN: FileCheck %s --input-file=%t.mlir
 // RUN: systolic-opt %t.mlir -o /dev/null
-// RUN: systolic-opt --systolic-declare-fpga-fleet --affine-matmul-to-systolic=allow-fp-reassociation=true %t.mlir 2>&1 \
-// RUN:   | FileCheck %s --check-prefix=SYS
 
 // Loop forms: <=, i++, i += S, i = i + S, nonzero lower bounds; integer
 // constant expressions as bounds.
@@ -84,8 +82,7 @@ void types(float f[restrict 8], double d[restrict 8], float alpha) {
 // CHECK:      arith.constant 0x7F7FFFFF : f32
 
 // The loops of test/e2e/affine_c/strided_main.c, in C: k, i, j order, the
-// logical matrices at offsets and strides inside larger arrays. The
-// recognizer maps the loop order back to I, J, K; two tiles on the fleet.
+// logical matrices at offsets and strides inside larger arrays.
 void permuted_strided(float A[restrict 20][4], float B[restrict 4][5],
                       float C[restrict 20][5]) {
   for (int k = 0; k < 4; ++k)
@@ -93,9 +90,3 @@ void permuted_strided(float A[restrict 20][4], float B[restrict 4][5],
       for (int j = 0; j < 4; ++j)
         C[3 + 2 * i][j + 1] += A[3 + 2 * i][k] * B[k][j + 1];
 }
-// SYS-LABEL: func.func @permuted_strided
-// SYS:       memref.subview %arg0[3, 0] [6, 4] [2, 1] : memref<?x4xf32>
-// SYS:       memref.subview %arg1[0, 1] [4, 4] [1, 1] : memref<?x5xf32>
-// SYS:       memref.subview %arg2[3, 1] [6, 4] [2, 1] : memref<?x5xf32>
-// SYS:       systolic.matmul_tile {{.*}} m = 4 n = 4 k = 4 on @acc_4x4_0
-// SYS:       systolic.matmul_tile {{.*}} m = 2 n = 4 k = 4 on @acc_4x4_1

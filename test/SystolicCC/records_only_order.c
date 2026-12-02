@@ -1,6 +1,6 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
-// systolic-cc --records-only on a batch loop that is moved out of the GEMM's loops and run
+// systolic-cc on a batch loop that is moved out of the GEMM's loops and run
 // downward. C[i + k][j] += A[i][k] * B[k][j] is a rank-1 update for each k (K has one value),
 // k the innermost loop, and a cell of C is written at several k: (i, k) and (i + 1, k - 1)
 // write one row. The lowering emits the batch loop around the tiles only when every cell gets
@@ -12,10 +12,10 @@
 // on which every order gives the same bits.) K is 1, so a tile adds one product to a cell, as
 // the nest does. The offloaded function is compared bitwise with the loops as written; the
 // same sum with k outermost and upward, the order a batch loop run upward would give, differs.
-// Inputs/records_only_order.json: the records of this file's function, written by
-// gemm-opt-mlir's generalized-gemm-nest-report. Software runtime model (NOT the FPGA).
+// Inputs/records_only_order.json: the records of this file's function, as gemm-opt writes
+// them (Inputs/README.md). Software runtime model (NOT the FPGA).
 //
-// RUN: %systolic-cc --fp-reassociation --verify --explain --records-only --nest-records %S/Inputs/records_only_order.json %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: %systolic-cc --fp-reassociation --verify --explain --nest-records %S/Inputs/records_only_order.json %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
 // PLAN: note: 'rank1' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 8 invocation(s) per call (the loops around them repeat them)
 // RUN: FileCheck %s --check-prefix=REMARKS --input-file=%t.systolic/20-remarks.txt
 // REMARKS: remark: GEMM 8x8x1 of nest 0 of rank1__systolic_kernel lowered from its record as 1 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic; K has one value and no loop; 1 batch loop(s) from among the GEMM's loops now around it, every cell's contributions in the nest's order at each of the nest's iterations, batch loop 0 run downward for that)

@@ -1,10 +1,10 @@
 /*
- * gemm.c -- the C program the affine path compiles (test/e2e/affine_c/run.sh).
+ * gemm.c -- the C program run.sh compiles (test/e2e/affine_c/run.sh).
  *
  * An ordinary triple loop: C += A x B, row-major fp32, the reduction
  * innermost. restrict states what the compiler has to know to replace the
- * loops by tiles: A and B do not overlap C (--affine-matmul-to-systolic
- * refuses the nest otherwise).
+ * loops by tiles: A and B do not overlap C (the lowering refuses the nest
+ * otherwise).
  *
  * run.sh compiles this file twice with clang: to LLVM IR (the frontend's
  * first stage, kept as an artifact) and, renamed gemm_reference, into the

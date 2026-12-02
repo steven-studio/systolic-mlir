@@ -16,23 +16,22 @@ and the record's form must be the form it read.
 The machinery is nest_e2e.py's (the programs printed from specs, the C driver and its
 reference in plain C, the numeric contract, the call order, the invocation counts). The C
 reference computes each subscript from the view (scale * counter + constant), never from a
-carried value, so a lowered result is compared with what the view says, and the variant with
-no records, which runs the original program with its carried subscripts, with the same. For
-each variant of records and options:
+carried value, so a lowered result is compared with what the view says, and the variant in
+which nothing is verified, which runs the original program with its carried subscripts, with
+the same. For each variant of records:
 
-  driven        records made with --index-invariants, every pair of roots authorized;
-                record-driven: every nest but the strict one is lowered, by formulas,
+  driven        records made with --index-invariants, every pair of roots authorized:
+                every nest but the strict one is lowered, by formulas,
                 the three of flat arrays by tables
-  searchless    records made without --index-invariants; record-driven. No nest is lowered by
+  searchless    records made without --index-invariants. No nest is lowered by
                 formulas. A carrying nest whose record is VERIFIED but for the closed forms
                 even so (the one whose carried subscript is its counter's twin: same start,
                 same step) is lowered by tables, from the nest's own addresses with the
                 recurrence read from the IR. The others stay on the host
-  records       the driven records without record-driven: stage 2 alone, nothing lowered
-  off           no records: the original program
-  stale         the driven records, record-driven, and a program whose first nest's carried
+  stale         the driven records, and a program whose first nest's carried
                 subscript starts one further on: that nest stays, the others are lowered
-  unauthorized  records made with no pair authorized: nothing verified; record-driven
+  unauthorized  records made with no pair authorized: nothing verified, nothing lowered,
+                the original program
 """
 import argparse
 from collections import Counter
@@ -195,14 +194,12 @@ def main():
         searchless = tabled | {k for k in driven - CARRYING if without.get(k) in ("VERIFIED", "VERIFIED_NOT_MAPPED")}
         plan = [
             # name, specs, records, option, lowered, lowered by tables
-            ("driven", specs, work / "records.json", " record-driven=true", driven, set(TABLED)),
-            ("searchless", specs, work / "searchless.json", " record-driven=true", searchless,
+            ("driven", specs, work / "records.json", "", driven, set(TABLED)),
+            ("searchless", specs, work / "searchless.json", "", searchless,
              {k for k in searchless if without.get(k) == "VERIFIED_NOT_MAPPED"}),
-            ("records", specs, work / "records.json", "", set(), set()),
-            ("off", specs, None, "", set(), set()),
-            ("stale", functions(stale=True), work / "records.json", " record-driven=true",
+            ("stale", functions(stale=True), work / "records.json", "",
              driven - {("car_iter", 0)}, set(TABLED)),
-            ("unauthorized", specs, work / "unauthorized.json", " record-driven=true", set(), set()),
+            ("unauthorized", specs, work / "unauthorized.json", "", set(), set()),
         ]
         for name, source, records_path, option, expected, expected_tabled in plan:
             try:

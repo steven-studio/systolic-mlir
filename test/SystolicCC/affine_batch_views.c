@@ -1,4 +1,4 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
 // Batch-dependent operand views end to end (ISSUE-007,
 // docs/AFFINE_GEMM_MAPPING.md section 16): a loop read by all three operands
@@ -26,18 +26,18 @@
 // NO REAL HARDWARE HERE: the software runtime model computes every tile;
 // SOFT_RUNTIME_MOCK_HARDWARE=1 makes it claim to be the FPGA.
 //
-// RUN: %systolic-cc --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
-// PLAN-DAG: note: 'bv_target' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'bv_tiles' is offloaded: {{[0-9]+}} systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; {{[0-9]+}} invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'bv_b_offset' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 2 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'bv_per_operand' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 2 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'bv_two' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 6 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'bv_c_shift' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 2 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'bv_neg' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 2 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'bv_j_in_k' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'bv_i_in_k' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_batch_views.json --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// PLAN-DAG: note: 'bv_target' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 'bv_tiles' is offloaded: 4 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 16 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 'bv_b_offset' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 2 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 'bv_per_operand' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 2 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 'bv_two' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of bv_two__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the contract has 5 batch levels, and the lowering keeps one to three
+// PLAN-DAG: note: 'bv_c_shift' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 2 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 'bv_neg' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 2 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 'bv_j_in_k' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of bv_j_in_k__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record is VERIFIED_NOT_MAPPED, and not only for views without
+// PLAN-DAG: note: 'bv_i_in_k' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of bv_i_in_k__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record is VERIFIED_NOT_MAPPED, and not only for views without
 // PLAN-DAG: note: 'bv_const_prefix' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN: wrote {{.*}} (10 function(s) offloaded
+// PLAN: wrote {{.*}} (7 function(s) offloaded
 //
 // RUN: %t > %t.soft
 // RUN: FileCheck %s --check-prefix=ALL --input-file=%t.soft
@@ -47,23 +47,21 @@
 // ALL: [case] bv_tiles: equal, offloaded ({{[0-9]+}})
 // ALL: [case] bv_b_offset: equal, offloaded (2)
 // ALL: [case] bv_per_operand: equal, offloaded (2)
-// ALL: [case] bv_two: equal, offloaded (6)
+// ALL: [case] bv_two: equal, NOT OFFLOADED (0)
 // ALL: [case] bv_c_shift: equal, offloaded (2)
 // ALL: [case] bv_neg: equal, offloaded (2)
-// ALL: [case] bv_j_in_k: equal, offloaded (4)
-// ALL: [case] bv_i_in_k: equal, offloaded (4)
+// ALL: [case] bv_j_in_k: equal, NOT OFFLOADED (0)
+// ALL: [case] bv_i_in_k: equal, NOT OFFLOADED (0)
 // ALL: [case] bv_const_prefix: equal, offloaded (2)
 // ALL: PASS: 0 differ
 //
 // Every offloaded call also against the function as written, on the CPU:
-// RUN: %systolic-cc --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_batch_views.json --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.v 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
-// VERIFY-COUNT-10: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
+// VERIFY-COUNT-7: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY-NOT: MISMATCH
 //
 // Without the reassociation permission (the default) nothing is offloaded:
-// RUN: %systolic-cc --explain %s -o %t.strict 2>&1 | FileCheck %s --check-prefix=STRICT
-// STRICT: wrote {{.*}} (0 function(s) offloaded
 
 #include <stdio.h>
 #include <string.h>

@@ -1,9 +1,9 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
 // GEMMs whose C loops count down, through the whole compiler: the front end
 // turns a loop that counts down into the ordinal affine.for 0 to N with the
-// counter LB - S * t, the recognizer reads the decreasing coordinate
-// backwards, and the systolic arrays compute the same rows / columns / sums.
+// counter LB - S * t, gemm-opt's record of the nest has that coordinate
+// decreasing, and the systolic arrays compute the same rows / columns / sums.
 // '>' and '>=', steps that do and do not divide the distance to the bound,
 // every coordinate counting down (I, J, the reduction K), a mixed nest, an
 // upward control and a loop that never runs (an empty GEMM: open spec
@@ -14,7 +14,7 @@
 // NO REAL HARDWARE HERE: the software runtime model computes every tile;
 // SOFT_RUNTIME_MOCK_HARDWARE=1 makes it claim to be the FPGA.
 //
-// RUN: %systolic-cc --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: %systolic-cc --nest-records %S/Inputs/downward.json --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
 // PLAN-DAG: note: 'dn_i_ge' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'dn_i_gt' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'dn_i_ge_divisible' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
@@ -24,7 +24,7 @@
 // PLAN-DAG: note: 'dn_all' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'dn_mixed' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'up_i_step2' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'dn_empty' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: a loop of the nest has no iteration (an empty GEMM: M, N or K is 0))
+// PLAN-DAG: note: 'dn_empty' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of dn_empty__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED: no candidate for the nest: the
 // PLAN:     wrote {{.*}} (9 function(s) offloaded
 //
 // RUN: %t > %t.soft
@@ -50,7 +50,7 @@
 //
 // With --verify every offloaded call is also compared with the function as
 // written, run on the CPU.
-// RUN: %systolic-cc --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/downward.json --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.v 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
 // VERIFY-COUNT-9: verified:
 // VERIFY-NOT:     MISMATCH

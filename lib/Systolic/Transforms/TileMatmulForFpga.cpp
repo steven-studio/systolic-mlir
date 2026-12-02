@@ -474,7 +474,7 @@ struct OutputBlock {
 
   // Where %R comes from: a buffer nothing else reaches -- a tensor argument
   // of the function, or the restrict, writable to_tensor of a row-major
-  // memref that --affine-matmul-to-systolic brackets a GEMM's output with
+  // memref that --systolic-lower-from-records brackets a GEMM's output with
   // -- or the insert_slice of an earlier block of the same chain.
   bool rootIsExclusiveBuffer = false;
   Operation *previousInsert = nullptr;

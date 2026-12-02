@@ -149,10 +149,16 @@ def check_production(binary):
     # The namespace with its colons: mlir::systolic::exactIsSubset is not it.
     if re.search(r"(^|[^:\w])systolic::exact::", names, re.M):
         fail("production links the solver, which this milestone must not do")
-    if "mlir::presburger::Simplex::restoreRow" not in names:
-        fail("production no longer has LLVM Simplex: a cutover needs its own "
-             "milestone, and this check must change with it")
-    print("production: solver not linked, LLVM Simplex still in use")
+    # Production once decided through LLVM's Simplex: in the recognizer of affine GEMM
+    # nests this project had (the legacy frontend), which this solver was written to take
+    # over from. That recognizer was removed. Which nest is a GEMM is proved outside this
+    # project (gemm-opt of gemm-opt-mlir), and production here decides nothing: it links
+    # no solver at all, neither this one (a cutover, which needs its own milestone) nor
+    # LLVM's. A solver that comes back into production is not passed in silence.
+    if "presburger::Simplex" in names or "presburger::LexSimplex" in names:
+        fail("production links LLVM Simplex again: what decides in production "
+             "changed, and this check must change with it")
+    print("production: solver not linked, and no LLVM Simplex: production decides nothing")
 
 
 def source_fingerprint(root):

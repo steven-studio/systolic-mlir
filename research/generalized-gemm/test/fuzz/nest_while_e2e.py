@@ -7,9 +7,8 @@ The nests are counting loops written with scf.while: each loop carries one value
 from a constant; the before region compares it with a constant (slt) and forwards it with
 scf.condition; the after region receives it as its argument, holds the body, and yields
 counter + 1. The loads and stores are memref.load and memref.store. Some nests mix scf.while
-with scf.for and affine.for loops. The production recognizer reads affine loops only, so it
-finds no GEMM in them; with --affine-matmul-to-systolic="nest-records=FILE record-driven=true"
-the pass lowers them from their records (Systolic/NestRecordLowering.h): by the record's closed
+with scf.for and affine.for loops. With --systolic-lower-from-records="nest-records=FILE"
+the backend's pass lowers them from their records (Systolic/NestRecordLowering.h): by the record's closed
 forms of the views where it has them (formulas), by tables of the nest's own addresses over its
 static domain where it has none (tables: gather, tiles, scatter). The first three functions
 are one GEMM written with scf.while, with scf.for and with affine.for, each with its own
@@ -19,18 +18,17 @@ The machinery is nest_e2e.py's (the programs printed from specs, the C driver an
 reference in plain C, the numeric contract, the call order, the invocation counts). For each
 variant of records and options:
 
-  driven        the research tool's records, every pair of roots authorized; record-driven
-  records       the same records without record-driven: stage 2 alone
-  off           no records: the pass as it is without the option, the original program
-  stale         the records, record-driven, and a program whose first nest changed since
-  unauthorized  records made with no pair authorized: nothing verified; record-driven
+  driven        the research tool's records, every pair of roots authorized
+  stale         the records, and a program whose first nest changed since
+  unauthorized  records made with no pair authorized: nothing verified, nothing lowered,
+                the original program
 
 the module is lowered (synchronously and asynchronously, to LLVM, to an object), linked with a
 C driver and the software runtime model, run, and every function's arrays compared with the
 reference: the nests lowered from their records ran on the runtime (the remarks' regions are
 the invocations counted), the others on the host; results by each nest's numeric contract.
-The variant with no records runs the original scf.while program, so each lowered result is
-compared with the reference the original program meets too.
+The variant in which nothing is verified runs the original scf.while program, so each
+lowered result is compared with the reference the original program meets too.
 """
 import argparse
 from collections import Counter
@@ -191,12 +189,10 @@ def main():
         driven = memref - KEPT
         plan = [
             # name, specs, records, option, lowered, lowered by tables
-            ("driven", specs, work / "records.json", " record-driven=true", driven, TABLED),
-            ("records", specs, work / "records.json", "", set(), set()),
-            ("off", specs, None, "", set(), set()),
-            ("stale", functions(stale=True), work / "records.json", " record-driven=true",
+            ("driven", specs, work / "records.json", "", driven, TABLED),
+            ("stale", functions(stale=True), work / "records.json", "",
              driven - {("whl_gemm", 0)}, TABLED),
-            ("unauthorized", specs, work / "unauthorized.json", " record-driven=true", set(), set()),
+            ("unauthorized", specs, work / "unauthorized.json", "", set(), set()),
         ]
         for name, source, records_path, option, expected, expected_tabled in plan:
             try:

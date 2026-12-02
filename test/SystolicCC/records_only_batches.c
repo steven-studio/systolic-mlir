@@ -1,7 +1,7 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
-// systolic-cc --records-only on the two second readings of a record (Systolic/
-// NestRecordChecks.h, RecordReading::Batches), end to end, and on the order each keeps.
+// systolic-cc on the two second readings of a record (Systolic/NestRecordChecks.h,
+// RecordReading::Batches), end to end, and on the order each keeps.
 //
 // tiled is C[i + j] += A[i][k] * B[k][j] with i and j tiled (affine_tiled_min.c, r1_adjacent):
 // its record is a box whose outputs may share a cell of C, read as ordered output batches. The
@@ -11,8 +11,9 @@
 // its record is pointwise, and every iteration of its three loops is one multiply-accumulate, in
 // the nest's order. An element-wise nest has no reduction for an array to run and costs an
 // invocation per iteration, so it is offloaded only with --allow-scalar-elementwise-offload
-// (the pass's scalar-elementwise=true); without it ewise stays on the host, and tiled is
-// offloaded all the same.
+// (gemm-opt's option of that name for the hand-off, and the pass's scalar-elementwise=true);
+// without it gemm-opt's systolic target does not hand ewise off, it stays on the host, and
+// tiled is offloaded all the same.
 //
 // The order is what this test is about, so the data is chosen for the order of a cell's
 // additions to show in its bits. (The other fixtures use integer-valued data, on which every
@@ -31,31 +32,36 @@
 //          same with i descending, the order another batch loop would give, differs. Data of
 //          widely different magnitudes.
 //
-// Inputs/records_only_batches.json: the records of this file's functions, written by
-// gemm-opt-mlir's generalized-gemm-nest-report. Software runtime model (NOT the FPGA).
+// Inputs/records_only_batches.json: the records of this file's functions, as gemm-opt writes
+// them (Inputs/README.md). Software runtime model (NOT the FPGA).
 //
 // By default: the element-wise nest stays on the host.
-// RUN: %systolic-cc --fp-reassociation --explain --records-only --nest-records %S/Inputs/records_only_batches.json %s -o %t.default 2>&1 | FileCheck %s --check-prefix=DEFAULT
+// RUN: %systolic-cc --fp-reassociation --explain --nest-records %S/Inputs/records_only_batches.json %s -o %t.default 2>&1 | FileCheck %s --check-prefix=DEFAULT
 // DEFAULT-DAG: note: 'tiled' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 14 invocation(s) per call (the loops around them repeat them)
 // DEFAULT-DAG: note: 'ewise' stays on the host
 // RUN: FileCheck %s --check-prefix=DEFAULT-REMARKS --input-file=%t.default.systolic/20-remarks.txt
-// DEFAULT-REMARKS: remark: GEMM not lowered from its record: nest 0 of ewise__systolic_kernel: with a pointwise record, A must read two loops, B two, and one of them both; and read as a batched GEMM: every loop of the nest is a batch loop and each of its iterations is one multiply-accumulate (an element-wise nest: a GEMM of 1 x 1 x 1 per iteration), which is lowered only with scalar-elementwise=true
+// DEFAULT-REMARKS: remark: GEMM not lowered from its record: nest 0 of ewise__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: every level of the contract is a batch level and each of their points is one multiply-accumulate (an element-wise nest: a GEMM of 1 x 1 x 1 per iteration), which is handed off only with --allow-scalar-elementwise-offload
+// RUN: FileCheck %s --check-prefix=DEFAULT-HANDOFF --input-file=%t.default.systolic/15-handoff.txt
+// DEFAULT-HANDOFF: nest 0 of tiled__systolic_kernel: target systolic: accepted
+// DEFAULT-HANDOFF: nest 0 of ewise__systolic_kernel: target systolic: refused: every level of the contract is a batch level
 // RUN: %t.default > %t.default.out 2> %t.default.err
 // RUN: FileCheck %s --check-prefix=DEFAULT-ORDER --input-file=%t.default.out
 // DEFAULT-ORDER: ewise invocations: 0
 // DEFAULT-ORDER: ewise offloaded vs the loops as written: bitwise equal
 // DEFAULT-ORDER: tiled invocations: 14
 // DEFAULT-ORDER: tiled offloaded vs batches of i ascending: bitwise equal
-// The option is the lowering from records': without --records-only it is refused.
-// RUN: not %systolic-cc --fp-reassociation --allow-scalar-elementwise-offload %s -o %t.misuse 2>&1 | FileCheck %s --check-prefix=MISUSE
-// MISUSE: --allow-scalar-elementwise-offload is an option of the lowering from records: give --records-only with it
 //
 // With the option: both are offloaded.
-// RUN: %systolic-cc --fp-reassociation --explain --records-only --allow-scalar-elementwise-offload --nest-records %S/Inputs/records_only_batches.json %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: %systolic-cc --fp-reassociation --explain --allow-scalar-elementwise-offload --nest-records %S/Inputs/records_only_batches.json %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
 // PLAN-DAG: note: 'tiled' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 14 invocation(s) per call (the loops around them repeat them)
 // PLAN-DAG: note: 'ewise' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 96 invocation(s) per call (the loops around them repeat them)
 // RUN: FileCheck %s --check-prefix=REMARKS --input-file=%t.systolic/20-remarks.txt
 // REMARKS-DAG: remark: GEMM 1x6x6 of nest 0 of tiled__systolic_kernel lowered from its record as 2 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic; ordered output batches: two outputs of the record may share a cell of C, so the loop of I, the nest's outermost, is kept as a batch loop
+// RUN: FileCheck %s --check-prefix=HANDOFF --input-file=%t.systolic/15-handoff.txt
+// HANDOFF: nest 0 of tiled__systolic_kernel: target systolic: accepted
+// HANDOFF: nest 0 of ewise__systolic_kernel: target systolic: accepted
+// RUN: grep -c "scalar-elementwise=true" %t.systolic/commands.txt | FileCheck %s --check-prefix=PASSOPT
+// PASSOPT: 2
 // REMARKS-DAG: remark: GEMM 1x1x1 of nest 0 of ewise__systolic_kernel lowered from its record as 1 exact region(s) (formulas: {{.*}}; every loop of the nest a batch loop, one multiply-accumulate per iteration in the nest's order)
 // RUN: %t > %t.out 2> %t.err
 // RUN: FileCheck %s --check-prefix=ORDER --input-file=%t.out

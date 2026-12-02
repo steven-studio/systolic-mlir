@@ -1,12 +1,13 @@
 // RUN: systolic-opt --systolic-declare-fpga-fleet \
-// RUN:   "--affine-matmul-to-systolic=report=true allow-fp-reassociation=true" \
+// RUN:   "--systolic-lower-from-records=nest-records=%S/Inputs/affine_to_systolic_depth.json report=true allow-fp-reassociation=true" \
 // RUN:   -split-input-file -verify-diagnostics %s | FileCheck %s
 
-// GEMMs at any depth of an affine loop nest. The logical I, J, K come from
-// the accesses (AffineMatmulAnalysis), each over one or more loops at any
-// level; loops no access uses repeat the GEMM and are moved outward when
-// that is a legal interchange; the tiles replace the GEMM's own loops inside
-// whatever repeats it.
+// GEMMs at any depth of an affine loop nest, lowered from their records
+// (Inputs/affine_to_systolic_depth.json, as `gemm-opt` writes it of this
+// file). The logical I, J, K are the record's, each over one or more loops at
+// any level; loops no coordinate uses repeat the GEMM and are kept around the
+// tiles when that keeps the order of each cell's sum; the tiles replace the
+// GEMM's own loops inside whatever repeats it.
 
 // A repeating loop between J and K (I, J on loops 1 and 2, K on loop 4):
 // moved outward -- outside the reduction it reorders no C element's
@@ -20,7 +21,7 @@
 func.func @repeat_between(%A: memref<8x8xf32> {llvm.noalias},
                           %B: memref<8x8xf32> {llvm.noalias},
                           %C: memref<8x8xf32> {llvm.noalias}) {
-  // expected-remark @+1 {{affine GEMM 8x8x8 lowered as 1 exact region(s)}}
+  // expected-remark @+1 {{GEMM 8x8x8 of nest 0 of repeat_between lowered from its record as 1 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic; 1 loop(s) that repeat the GEMM kept around the tiles) on 4 accelerator(s): makespan = 364 cycles (read + compute + write), 1 output block(s), repeated by 1 loop(s); the enclosing loops run it 3 time(s)}}
   affine.for %i = 0 to 8 {
     affine.for %j = 0 to 8 {
       affine.for %r = 0 to 3 {
@@ -46,7 +47,7 @@ func.func @repeat_count(%A: memref<8x8xf32> {llvm.noalias},
                         %B: memref<8x8xf32> {llvm.noalias},
                         %C: memref<8x8xf32> {llvm.noalias}) {
   affine.for %r = 0 to 2 {
-    // expected-remark @+1 {{; the enclosing loops run it 2 time(s)}}
+    // expected-remark @-1 {{GEMM 8x8x8 of nest 0 of repeat_count lowered from its record as 1 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic; 1 loop(s) that repeat the GEMM kept around the tiles) on 4 accelerator(s): makespan = 364 cycles (read + compute + write), 1 output block(s), repeated by 1 loop(s); the enclosing loops run it 2 time(s)}}
     affine.for %i = 0 to 8 {
       affine.for %j = 0 to 8 {
         affine.for %k = 0 to 8 {
@@ -77,7 +78,7 @@ func.func @repeat_count(%A: memref<8x8xf32> {llvm.noalias},
 func.func @repeat_inside_reduction(%A: memref<8x8xf32> {llvm.noalias},
                                    %B: memref<8x8xf32> {llvm.noalias},
                                    %C: memref<8x8xf32> {llvm.noalias}) {
-  // expected-remark @+1 {{loop 3 of the nest repeats the accumulation inside it, and moving it outward is not a legal loop interchange}}
+  // expected-remark @+1 {{GEMM not lowered from its record: nest 0 of repeat_inside_reduction: a loop that repeats the GEMM is inside a loop of K, and moving it out would change the order of each cell's sum}}
   affine.for %i = 0 to 8 {
     affine.for %j = 0 to 8 {
       affine.for %k = 0 to 8 {
@@ -108,7 +109,7 @@ func.func @repeat_inside_reduction(%A: memref<8x8xf32> {llvm.noalias},
 func.func @tiled6(%A: memref<16x24xf32> {llvm.noalias},
                   %B: memref<24x16xf32> {llvm.noalias},
                   %C: memref<16x16xf32> {llvm.noalias}) {
-  // expected-remark @+1 {{affine GEMM 16x16x24 lowered as 20 exact region(s)}}
+  // expected-remark @+1 {{GEMM 16x16x24 of nest 0 of tiled6 lowered from its record as 20 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic; I counted over two loops; J counted over two loops; K counted over two loops)}}
   affine.for %i0 = 0 to 2 {
     affine.for %j0 = 0 to 4 {
       affine.for %k0 = 0 to 3 {
@@ -147,7 +148,7 @@ func.func @seven(%A: memref<8x16xf32> {llvm.noalias},
                  %B: memref<16x8xf32> {llvm.noalias},
                  %C: memref<8x8xf32> {llvm.noalias}) {
   affine.for %r0 = 0 to 2 {
-    // expected-remark @+1 {{affine GEMM 8x8x16 lowered as 1 exact region(s) on 4 accelerator(s): makespan = 500 cycles (read + compute + write), 1 output block(s); the enclosing loops run it 6 time(s)}}
+    // expected-remark @-1 {{GEMM 8x8x16 of nest 0 of seven lowered from its record as 1 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic; I counted over two loops; K counted over two loops; 2 loop(s) that repeat the GEMM kept around the tiles) on 4 accelerator(s): makespan = 500 cycles (read + compute + write), 1 output block(s), repeated by 2 loop(s); the enclosing loops run it 6 time(s)}}
     affine.for %i0 = 0 to 2 {
       affine.for %j = 0 to 8 {
         affine.for %r1 = 0 to 3 {
@@ -180,7 +181,7 @@ func.func @seven(%A: memref<8x16xf32> {llvm.noalias},
 func.func @not_dense(%A: memref<12x4xf32> {llvm.noalias},
                      %B: memref<4x4xf32> {llvm.noalias},
                      %C: memref<12x4xf32> {llvm.noalias}) {
-  // expected-remark @+1 {{logical coordinate I is driven by 2 loops that do not enumerate it densely}}
+  // expected-remark @+1 {{GEMM not lowered from its record: nest 0 of not_dense: the record's status is VERIFIED_NOT_MAPPED: no constant extent}}
   affine.for %i0 = 0 to 2 {
     affine.for %i1 = 0 to 8 {
       affine.for %j = 0 to 4 {

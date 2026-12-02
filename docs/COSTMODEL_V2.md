@@ -114,7 +114,7 @@ the search used (rebuilt independently).
 | | V2 (default) | V1 |
 |---|---|---|
 | `--systolic-binary-search-tile-matmul` | `cost-model=v2` | `cost-model=v1` |
-| `--affine-matmul-to-systolic` | `cost-model=v2` | `cost-model=v1` |
+| `--systolic-lower-from-records` | `cost-model=v2` | `cost-model=v1` |
 | `--systolic-fpga-pipeline` | `cost-model=v2` | `cost-model=v1` |
 | `systolic-matmul` | `--cost-model=v2` | `--cost-model=v1` |
 | `systolic-cc` | `--cost-model v2` | `--cost-model v1` |

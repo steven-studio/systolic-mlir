@@ -1,8 +1,9 @@
 # systolic-cc: the compiler driver (C program -> offloaded GEMMs on the FPGA,
 # the rest compiled by clang 24). Plain C. It runs systolic-cfront from its
-# own directory, systolic-opt from the build, mlir-translate / llc from the
-# LLVM 24 build and clang 24, and compiles runtime/offload from the source
-# tree, whose location it is built with.
+# own directory, gemm-opt (of gemm-opt-mlir, see below), systolic-opt from
+# the build, mlir-translate / llc from the LLVM 24 build and clang 24, and
+# compiles runtime/offload from the source tree, whose location it is built
+# with.
 add_executable(systolic-cc systolic-cc.c)
 target_link_libraries(systolic-cc PRIVATE systolic_cjson)
 target_compile_definitions(systolic-cc PRIVATE
@@ -15,14 +16,13 @@ add_dependencies(systolic-cc systolic-cfront)
 # names one: the one this build was configured with (-DSYSTOLIC_CFRONT_CLANG).
 target_compile_definitions(systolic-cc PRIVATE
   SYSTOLIC_DEFAULT_CLANG="${SYSTOLIC_CFRONT_CLANG}")
-# The Generalized GEMM fallback's research tool (docs/GENERALIZED_GEMM_SCOPE.md,
-# "The fallback in systolic-cc"): an executable of the separate research build
-# (research/generalized-gemm), run by systolic-cc when neither --nest-report nor
-# SYSTOLIC_NEST_REPORT names one and none is next to it. Empty (the default):
-# not configured; systolic-cc then looks next to itself, in the build's bin/ and
-# on PATH, and skips the fallback when none is there. Nothing is linked: the
-# production build never depends on research/.
-set(SYSTOLIC_NEST_REPORT "" CACHE FILEPATH
-    "generalized-gemm-nest-report for systolic-cc's Generalized GEMM fallback")
+# gemm-opt, the recognizer of the separate project gemm-opt-mlir: the executable
+# systolic-cc runs for the records of a program's loop nests and for their hand-off
+# (gemm-opt --target=systolic) when neither --gemm-opt nor SYSTOLIC_GEMM_OPT names
+# one. Empty (the default): not configured; systolic-cc then looks next to itself,
+# in the build's bin/ and on PATH, and fails when a program has a function to hand
+# off and none is there. Nothing is linked: this build never depends on gemm-opt-mlir.
+set(SYSTOLIC_GEMM_OPT "" CACHE FILEPATH
+    "gemm-opt (of gemm-opt-mlir), which systolic-cc runs for the records and the hand-off")
 target_compile_definitions(systolic-cc PRIVATE
-  SYSTOLIC_DEFAULT_NEST_REPORT="${SYSTOLIC_NEST_REPORT}")
+  SYSTOLIC_DEFAULT_GEMM_OPT="${SYSTOLIC_GEMM_OPT}")

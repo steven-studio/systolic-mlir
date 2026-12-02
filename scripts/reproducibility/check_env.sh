@@ -24,7 +24,7 @@ case "$MODE" in board|cosim|all) ;; *) echo "usage: $0 [board|cosim|all]" >&2; e
 
 # What the caller's shell had exported, before the scripts replace it.
 INHERITED=""
-for v in SYSTOLIC_FPGA_CONFIG SYSTOLIC_CFRONT_CLANG SYSTOLIC_BUILD LLVM_BUILD LD_PRELOAD LD_LIBRARY_PATH SYSTOLIC_DPTI_COSIM_SOCKET COSIM_BUILD_DIR; do
+for v in SYSTOLIC_FPGA_CONFIG SYSTOLIC_CFRONT_CLANG SYSTOLIC_GEMM_OPT SYSTOLIC_BUILD LLVM_BUILD LD_PRELOAD LD_LIBRARY_PATH SYSTOLIC_DPTI_COSIM_SOCKET COSIM_BUILD_DIR; do
     [ -n "${!v:-}" ] && INHERITED="$INHERITED $v"
 done
 
@@ -42,7 +42,7 @@ tool() {   # tool NAME [what for]
 common_checks() {
     echo "== environment (env.common.sh)"
     if [ -n "$INHERITED" ]; then
-        info "set by the caller:$INHERITED (SYSTOLIC_BUILD / LLVM_BUILD / SYSTOLIC_CFRONT_CLANG / COSIM_BUILD_DIR are honoured; the others are replaced or unset)"
+        info "set by the caller:$INHERITED (SYSTOLIC_BUILD / LLVM_BUILD / SYSTOLIC_CFRONT_CLANG / SYSTOLIC_GEMM_OPT / COSIM_BUILD_DIR are honoured; the others are replaced or unset)"
     else
         info "nothing systolic-specific inherited from the caller"
     fi
@@ -77,6 +77,16 @@ common_checks() {
     else
         v="$("$SYSTOLIC_CFRONT_CLANG" --version 2>/dev/null | head -1 || true)"
         case "$v" in *"clang version 24."*) ok "$v" ;; '') missing "$SYSTOLIC_CFRONT_CLANG" ;; *) fail "$v (need clang 24)" ;; esac
+    fi
+    # gemm-opt (gemm-opt-mlir): systolic-cc runs it for the records of a
+    # program's loop nests and for their hand-off; without it a C program
+    # with a GEMM to offload does not compile.
+    if [ -z "${SYSTOLIC_GEMM_OPT:-}" ]; then
+        notbuilt "SYSTOLIC_GEMM_OPT unknown: configure with scripts/reproducibility/build.sh --gemm-opt PATH (gemm-opt of gemm-opt-mlir)"
+    elif [ -x "$SYSTOLIC_GEMM_OPT" ] && "$SYSTOLIC_GEMM_OPT" --help 2>/dev/null | grep -q -- '--target'; then
+        ok "gemm-opt: $SYSTOLIC_GEMM_OPT"
+    else
+        missing "$SYSTOLIC_GEMM_OPT (gemm-opt of gemm-opt-mlir, with --target)"
     fi
 
     echo "== systolic-mlir build ($SYSTOLIC_BUILD)"

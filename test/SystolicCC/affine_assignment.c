@@ -1,124 +1,99 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
-// Assignment nests C = A * B (docs/AFFINE_GEMM_MAPPING.md section 20): a nest
-// that writes every element of C exactly once from one product is the K = 1
-// GEMM into a zeroed C, C = 0 + A B, and is lowered as that -- C's window is
-// zeroed before the tiles accumulate into it. The rank-1 outer products the
-// task of 2026-10-19 names first, with their accumulation twins, permuted
-// outputs, mixed ranks, constant and one-iteration reductions, rectangular
-// shapes (1 x 7, 7 x 1, 9 x 13 over six tiles), offsets, strides, a strided
-// and a skewed and a flattened C, transposed rank-2 factors, a batched and a
-// repeated nest. Each is compared bitwise with a CPU reference that runs the
-// loops as written on integer-valued data (the factors without zeros: a -0
-// product would come back as +0, section 6) with a NONZERO initial C: an
-// assignment must not keep it, an accumulation must; `semantics` checks the
-// two forms against each other on the same inputs.
+// Assignment nests C = A * B, with their accumulation twins C += A * B: rank-1 outer
+// products, permuted outputs, mixed ranks, constant and one-iteration reductions, rectangular
+// shapes, offsets, strides, a strided and a skewed and a flattened C, transposed rank-2
+// factors, a batched and a repeated nest. The legacy frontend this project had lowered an
+// assignment that writes every element of C once as the K = 1 GEMM into a zeroed C, and
+// offloaded 24 kernels of this file. From records, three are offloaded, the accumulations
+// op_acc, op_acc_t and mixed_acc, and every assignment stays on the host: gemm-opt's record
+// of an assignment has the status NO_GEMM (the nest has no multiply-accumulate site), so its
+// systolic target makes no contract of it. That is a gap of the records, not an error: what
+// is checked here is that the three offloaded kernels equal the loops as written bit for bit
+// and that the rest are refused safely, run on the CPU and are right. Each kernel is
+// compared bitwise with a CPU reference that runs the loops as written on integer-valued
+// data (the factors without zeros) with a NONZERO initial C: an assignment must not keep it,
+// an accumulation must; `semantics` checks the two forms against each other on the same
+// inputs.
 //
-// The nests that must stay on the host: batches that overlap in C, an
-// inner-dimension overrun (compiled, not executed: undefined in C), a factor
-// that may alias C, an element-wise product, a product plus a constant.
-// (bcast_assign, C[i][j] = A[0] * B[j], is offloaded since 2026-10-19: i is
-// read by C only, a partition with both factors shared -- docs section 21 --
-// three slabs of a 1 x 5 x 1 assignment.)
-// RE-DECIDED 2026-10-21 (docs section 20.5, last write wins): a loop of two
-// or more iterations that C does not read is cut to its last iteration, the
-// one whose product survives in the loops as written; the nest stays an
-// assignment and the rules above decide the rest. overwrite_k (an assignment
-// inside a reduction loop k of four iterations, was refused) is now the
-// 3 x 5 x 1 assignment C = A[:, 3] B[3, :], offloaded; rep_assign's
-// repetition loop r is cut to r = 1, so one call runs the tiles once (2
-// invocations, was 4: the repetition hoisted around them). Both are still
-// compared bitwise with the loops as written; overlap_assign is still refused.
-// The cut is made only with the permission to reassociate (--fp-reassociation):
-// under strict floating point nothing is cut (STRICT, STRICTREM).
+// The records are Inputs/affine_assignment.json, as gemm-opt writes them of this file
+// (Inputs/README.md).
 //
 // NO REAL HARDWARE HERE: the software runtime model computes every tile;
 // SOFT_RUNTIME_MOCK_HARDWARE=1 makes it claim to be the FPGA.
 //
-// RUN: %systolic-cc --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
-// PLAN-DAG: note: 'op_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'op_assign_t' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_assignment.json --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// PLAN-DAG: note: 'op_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of op_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'op_assign_t' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of op_assign_t__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
 // PLAN-DAG: note: 'op_acc' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'op_acc_t' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'perm_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'perm_assign_swap' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'mixed_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'perm_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of perm_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'perm_assign_swap' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of perm_assign_swap__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'mixed_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of mixed_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
 // PLAN-DAG: note: 'mixed_acc' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'k1_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'k1_loop_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'm1_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'n1_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'big_assign' is offloaded: 6 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'off_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'stride_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'c_stride_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'transposed_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'flat_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'skew_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'rev_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'batched_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'rep_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'overwrite_k' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'overlap_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line 199: two iterations of the assignment C = A * B write the same element of C (its subscripts are not injective on the iteration domain): the later product overwrites the earlier one -- not the GEMM of A and B (docs/AFFINE_GEMM_MAPPING.md section 20))
-// PLAN-DAG: note: 'oob_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line 202: A is accessed out of bounds along dimension 1)
-// PLAN-DAG: note: 'alias_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line 205: A may overlap C; declare the arguments llvm.noalias (C restrict) or pass assume-no-alias)
-// PLAN-DAG: note: 'elementwise' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// PLAN-DAG: note: 'bcast_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 6 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'plus_const' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// PLAN: wrote {{.*}} (24 function(s) offloaded
+// PLAN-DAG: note: 'k1_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of k1_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'k1_loop_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of k1_loop_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'm1_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of m1_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'n1_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of n1_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'big_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of big_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'off_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of off_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'stride_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of stride_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'c_stride_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of c_stride_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'transposed_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of transposed_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'flat_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of flat_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'skew_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of skew_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'rev_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of rev_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'batched_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of batched_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'rep_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of rep_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'overwrite_k' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of overwrite_k__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'overlap_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of overlap_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'oob_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of oob_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'alias_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of alias_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'elementwise' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of elementwise__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'bcast_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of bcast_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'plus_const' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of plus_const__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN: wrote {{.*}} (3 function(s) offloaded
 //
 // RUN: %t > %t.soft
 // RUN: FileCheck %s --check-prefix=ALL --input-file=%t.soft
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t > %t.mock
 // RUN: FileCheck %s --check-prefix=ALL --input-file=%t.mock
-// ALL: [case] op_assign: equal, offloaded (2)
-// ALL: [case] op_assign_t: equal, offloaded (2)
+// ALL: [case] op_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] op_assign_t: equal, NOT OFFLOADED (0)
 // ALL: [case] op_acc: equal, offloaded (2)
 // ALL: [case] op_acc_t: equal, offloaded (2)
-// ALL: [case] perm_assign: equal, offloaded (2)
-// ALL: [case] perm_assign_swap: equal, offloaded (2)
-// ALL: [case] mixed_assign: equal, offloaded (2)
+// ALL: [case] perm_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] perm_assign_swap: equal, NOT OFFLOADED (0)
+// ALL: [case] mixed_assign: equal, NOT OFFLOADED (0)
 // ALL: [case] mixed_acc: equal, offloaded (2)
-// ALL: [case] k1_assign: equal, offloaded (2)
-// ALL: [case] k1_loop_assign: equal, offloaded (2)
-// ALL: [case] m1_assign: equal, offloaded (2)
-// ALL: [case] n1_assign: equal, offloaded (2)
-// ALL: [case] big_assign: equal, offloaded (6)
-// ALL: [case] off_assign: equal, offloaded (2)
-// ALL: [case] stride_assign: equal, offloaded (2)
-// ALL: [case] c_stride_assign: equal, offloaded (2)
-// ALL: [case] transposed_assign: equal, offloaded (2)
-// ALL: [case] flat_assign: equal, offloaded (2)
-// ALL: [case] skew_assign: equal, offloaded (2)
-// ALL: [case] rev_assign: equal, offloaded (2)
-// ALL: [case] batched_assign: equal, offloaded (4)
-// ALL: [case] rep_assign: equal, offloaded (2)
-// ALL: [case] overwrite_k: equal, offloaded (2)
+// ALL: [case] k1_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] k1_loop_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] m1_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] n1_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] big_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] off_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] stride_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] c_stride_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] transposed_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] flat_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] skew_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] rev_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] batched_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] rep_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] overwrite_k: equal, NOT OFFLOADED (0)
 // ALL: [case] overlap_assign: equal, NOT OFFLOADED (0)
 // ALL: [case] alias_assign: equal, NOT OFFLOADED (0)
 // ALL: [case] elementwise: equal, NOT OFFLOADED (0)
-// ALL: [case] bcast_assign: equal, offloaded (6)
+// ALL: [case] bcast_assign: equal, NOT OFFLOADED (0)
 // ALL: [case] plus_const: equal, NOT OFFLOADED (0)
 // ALL: [semantics] assignment vs accumulation on the same inputs: consistent (C_acc - C_initial == C_assign, 15 elements)
 // ALL: PASS: 0 differ
 //
 // Every offloaded call also against the function as written, on the CPU:
-// RUN: %systolic-cc --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_assignment.json --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.v 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
-// VERIFY-COUNT-24: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
+// VERIFY-COUNT-4: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY-NOT: MISMATCH
-//
-// Without the permission to reassociate (the strict default), every assignment
-// stays on the host like every accumulation: the tiles start from +0.
-// RUN: %systolic-cc --explain %s -o %t.s 2>&1 | FileCheck %s --check-prefix=STRICT
-// STRICT: note: 'op_assign' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums (--fp-reassociation)
-// Nor is anything cut without it (last write wins runs only on a nest that may
-// be lowered, docs section 20.5): overwrite_k is refused at recognition as
-// written, as before.
-// STRICT: note: 'overwrite_k' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// STRICT: wrote {{.*}} (0 function(s) offloaded
-// RUN: FileCheck %s --allow-empty --check-prefix=STRICTREM --input-file=%t.s.systolic/20-remarks.txt
-// STRICTREM-NOT: last write wins
 
 #include <stdio.h>
 #include <string.h>

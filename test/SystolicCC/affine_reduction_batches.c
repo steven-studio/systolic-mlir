@@ -1,120 +1,79 @@
-// REQUIRES: cfront-clang
-// This fixture isolates the established fast-path decisions and their
-// intentional refusals; all existing assertions remain in force. Automatic
-// general fallback is independently tested by general_affine.c without opt-in.
+// REQUIRES: cfront-clang, gemm-opt
 //
-// Reduction-batch partitioning (docs/AFFINE_GEMM_MAPPING.md section 23, on by
-// default; systolic-cc --no-reduction-batches turns it off). The loops of a multiply-accumulate nest
-// that C does not read become reduction batch loops when that makes the nest a
-// GEMM: a loop read by one factor only, and -- when the loops both factors read
-// are not one GEMM coordinate -- all of those but the one that stays K. Each
-// reduction batch loop runs around the tiles with the factors' views offset by
-// it, and its values accumulate into the same slab of C, in order. Every
-// iteration of the nest still runs exactly once, so repeated products
-// (case1) keep their multiplicity. Each offloaded kernel is compared bitwise
-// with a CPU reference that runs the loops as written on integer-valued data
-// (the factors without zeros) with a NONZERO initial C; the permission to
-// reassociate (--fp-reassociation) is required, as for every accumulation.
-// Assignments (C = A * B) are considered only with an actual K = 1 or with no
-// reduction loop (virtual K = 1, index association dimension 0), and never get
-// reduction batch loops (section 20.4).
-// RE-DECIDED 2026-10-21 (docs section 20.5, last write wins): an assignment's
-// loops of two or more iterations that C does not read are cut to their last
-// iteration, whose product is the one that survives in the loops as written;
-// t2_assign and assign_t5 (were refused) are then the 3 x 5 x 1 assignment
-// C = A[:, 3] B[3, :] into a zeroed C, offloaded -- still assignments, with
-// no reduction batch loop, compared bitwise with the loops as written. This
-// does not depend on reduction batches (OFF offloads them too).
+// Multiply-accumulate nests in which loops that C does not read run around the product:
+// a loop read by one factor only, or loops both factors read that are not one GEMM
+// coordinate. The legacy frontend this project had made such loops "reduction batch loops"
+// and offloaded all eighteen kernels of this file. From records, two are offloaded (t1 and
+// case2: their record's family is a GEMM with batch loops that the lowering keeps around the
+// tiles) and the other sixteen stay on the host, each for the reason its note gives: the
+// record does not prove that two logical outputs are two cells of C, the nest reads a factor
+// at an index the lowering does not read as an affine form of its loops, or gemm-opt's
+// systolic target does not hand the contract off. That is a gap of the records, not an
+// error: what is checked here is that the two offloaded kernels equal the loops as written
+// bit for bit, and that the sixteen that are refused are refused safely, run on the CPU and
+// are right. Each kernel is compared bitwise with a CPU reference that runs the loops as
+// written on integer-valued data (the factors without zeros) with a NONZERO initial C.
+//
+// The records are Inputs/affine_reduction_batches.json, as gemm-opt writes them of this file
+// (Inputs/README.md).
 //
 // NO REAL HARDWARE HERE: the software runtime model computes every tile;
 // SOFT_RUNTIME_MOCK_HARDWARE=1 makes it claim to be the FPGA.
 //
-// RUN: env SYSTOLIC_CC_TEST_FAST_PATH_ONLY=1 %systolic-cc --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
-// PLAN-DAG: note: 't1' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 8 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 't2' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 8 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 't5' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 32 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'case1' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 32 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'case2' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 8 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'coupled' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 8 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'noninj' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 8 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'two_k' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'partial' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'a_only' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'b_only' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 6 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'ob_rb' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 64 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'rb_negative' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 8 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'rb_constants' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 32 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 't2_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'assign_k1' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet
-// PLAN-DAG: note: 'assign_outer_batched' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'assign_t5' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN: wrote {{.*}} (18 function(s) offloaded
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_reduction_batches.json --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// PLAN-DAG: note: 't1' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 8 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 't2' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of t2__systolic_kernel: the record does not prove that no two logical outputs share a cell of C, and no loop of the nest repeats the GEMM to explain it)
+// PLAN-DAG: note: 't5' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of t5__systolic_kernel: the record does not prove that no two logical outputs share a cell of C, and no loop of the nest repeats the GEMM to explain it)
+// PLAN-DAG: note: 'case1' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of case1__systolic_kernel: the record does not prove that no two logical outputs share a cell of C, and no loop of the nest repeats the GEMM to explain it)
+// PLAN-DAG: note: 'case2' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 8 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 'coupled' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of coupled__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: batch level 3 of the contract is not among its outermost levels, and
+// PLAN-DAG: note: 'noninj' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of noninj__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: batch level 3 of the contract is not among its outermost levels, and
+// PLAN-DAG: note: 'two_k' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of two_k__systolic_kernel: the nest reads A at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'partial' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of partial__systolic_kernel: the nest reads A at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'a_only' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of a_only__systolic_kernel: the nest reads A at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'b_only' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of b_only__systolic_kernel: the record does not prove that no two logical outputs share a cell of C, and no loop of the nest repeats the GEMM to explain it)
+// PLAN-DAG: note: 'ob_rb' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of ob_rb__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record is VERIFIED_NOT_MAPPED, and not only for views without a
+// PLAN-DAG: note: 'rb_negative' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of rb_negative__systolic_kernel: the nest reads A at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'rb_constants' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of rb_constants__systolic_kernel: the record does not prove that no two logical outputs share a cell of C, and no loop of the nest repeats the GEMM to explain it)
+// PLAN-DAG: note: 't2_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of t2_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'assign_k1' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of assign_k1__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'assign_outer_batched' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of assign_outer_batched__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'assign_t5' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of assign_t5__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN: wrote {{.*}} (2 function(s) offloaded
 //
 // RUN: %t > %t.soft
 // RUN: FileCheck %s --check-prefix=ALL --input-file=%t.soft
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t > %t.mock
 // RUN: FileCheck %s --check-prefix=ALL --input-file=%t.mock
 // ALL: [case] t1: equal, offloaded (8)
-// ALL: [case] t2: equal, offloaded (8)
-// ALL: [case] t5: equal, offloaded (32)
-// ALL: [case] case1: equal, offloaded (32)
+// ALL: [case] t2: equal, NOT OFFLOADED (0)
+// ALL: [case] t5: equal, NOT OFFLOADED (0)
+// ALL: [case] case1: equal, NOT OFFLOADED (0)
 // ALL: [case] case2: equal, offloaded (8)
-// ALL: [case] coupled: equal, offloaded (8)
-// ALL: [case] noninj: equal, offloaded (8)
-// ALL: [case] two_k: equal, offloaded (4)
-// ALL: [case] partial: equal, offloaded (4)
-// ALL: [case] a_only: equal, offloaded (4)
-// ALL: [case] b_only: equal, offloaded (6)
-// ALL: [case] ob_rb: equal, offloaded (64)
-// ALL: [case] rb_negative: equal, offloaded (8)
-// ALL: [case] rb_constants: equal, offloaded (32)
-// ALL: [case] t2_assign: equal, offloaded (2)
-// ALL: [case] assign_k1: equal, offloaded (2)
-// ALL: [case] assign_outer_batched: equal, offloaded (4)
-// ALL: [case] assign_t5: equal, offloaded (2)
+// ALL: [case] coupled: equal, NOT OFFLOADED (0)
+// ALL: [case] noninj: equal, NOT OFFLOADED (0)
+// ALL: [case] two_k: equal, NOT OFFLOADED (0)
+// ALL: [case] partial: equal, NOT OFFLOADED (0)
+// ALL: [case] a_only: equal, NOT OFFLOADED (0)
+// ALL: [case] b_only: equal, NOT OFFLOADED (0)
+// ALL: [case] ob_rb: equal, NOT OFFLOADED (0)
+// ALL: [case] rb_negative: equal, NOT OFFLOADED (0)
+// ALL: [case] rb_constants: equal, NOT OFFLOADED (0)
+// ALL: [case] t2_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] assign_k1: equal, NOT OFFLOADED (0)
+// ALL: [case] assign_outer_batched: equal, NOT OFFLOADED (0)
+// ALL: [case] assign_t5: equal, NOT OFFLOADED (0)
 // ALL: PASS: 0 differ
 //
 // Every offloaded call also against the function as written, on the CPU, with
 // the synchronous and the asynchronous submission (the asynchronous one waits
 // for each reduction batch iteration before the next reads C):
-// RUN: env SYSTOLIC_CC_TEST_FAST_PATH_ONLY=1 %systolic-cc --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_reduction_batches.json --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.v 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
-// RUN: env SYSTOLIC_CC_TEST_FAST_PATH_ONLY=1 %systolic-cc --fp-reassociation --submission async --verify %s -o %t.va > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_reduction_batches.json --fp-reassociation --submission async --verify %s -o %t.va > /dev/null 2>&1
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.va 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
-// VERIFY-COUNT-18: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
+// VERIFY-COUNT-2: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY-NOT: MISMATCH
-//
-// Non-integer data (-DFRACTIONAL): the reduction batches reorder each sum, so
-// these results are checked within a relative tolerance -- not bitwise:
-// RUN: env SYSTOLIC_CC_TEST_FAST_PATH_ONLY=1 %systolic-cc --fp-reassociation -DFRACTIONAL --verify --verify-rtol 1e-4 %s -o %t.f > /dev/null 2>&1
-// RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.f 2>&1 >/dev/null | FileCheck %s --check-prefix=RTOL
-// RTOL-COUNT-18: verified: {{[0-9]+}} elements equal the CPU reference (relative tolerance 0.0001)
-// RTOL-NOT: MISMATCH
-//
-// Strict floating point (no --fp-reassociation): nothing is offloaded, and
-// nothing is cut (last write wins runs only on a nest that may be lowered):
-// t2_assign and assign_t5 are refused at recognition as written, as before.
-// RUN: env SYSTOLIC_CC_TEST_FAST_PATH_ONLY=1 %systolic-cc --explain %s -o %t.strict 2>&1 | FileCheck %s --check-prefix=STRICT
-// STRICT-DAG: note: 't1' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 't2' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 't5' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 't2_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// STRICT-DAG: note: 'assign_t5' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// STRICT: wrote {{.*}} (0 function(s) offloaded
-// RUN: FileCheck %s --allow-empty --check-prefix=STRICTREM --input-file=%t.strict.systolic/20-remarks.txt
-// STRICTREM-NOT: last write wins
-//
-// With --no-reduction-batches the recognition is that of sections 19-21: every
-// kernel here except the assignments stays on the host (RE-DECIDED 2026-10-21,
-// docs section 20.5, last write wins: was "except the assignments with K = 1";
-// t2_assign and assign_t5 are cut to K = 1 first, 2 -> 4 offloaded).
-// RUN: env SYSTOLIC_CC_TEST_FAST_PATH_ONLY=1 %systolic-cc --no-reduction-batches --fp-reassociation --explain %s -o %t.off 2>&1 | FileCheck %s --check-prefix=OFF
-// OFF-DAG: note: 't1' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// OFF-DAG: note: 't2' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// OFF-DAG: note: 't5' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// OFF-DAG: note: 't2_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// OFF-DAG: note: 'assign_t5' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// OFF: wrote {{.*}} (4 function(s) offloaded
 
 #include <stdio.h>
 #include <string.h>

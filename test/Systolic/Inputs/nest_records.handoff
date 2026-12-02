@@ -1,0 +1,73 @@
+// gemm-opt: target systolic on test/Systolic/Inputs/nest_records.json at a 64-bit index
+nest 0 of single: target systolic: accepted
+handoff: nest 0 of single, binding sha256 fdfe76d1be4da7056a999be62fe8285e415a76f42a1300e2c06a8e2d38efd358
+extents: M 16, N 8, K 12
+operands: the record's closed forms of the views
+records: test/Systolic/Inputs/nest_records.json
+command: systolic-opt test/Systolic/nest_records.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=test/Systolic/Inputs/nest_records.json"
+note: the lowering's own records gate, alias gate and floating-point policy run there
+nest 0 of strict: target systolic: accepted
+handoff: nest 0 of strict, binding sha256 2f0672dc705e706cb4525ddfb9adfbe996838eef03c3aedc2e8d54e9ecb57b27
+extents: M 16, N 8, K 12
+operands: the record's closed forms of the views
+records: test/Systolic/Inputs/nest_records.json
+command: systolic-opt test/Systolic/nest_records.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=test/Systolic/Inputs/nest_records.json"
+note: the lowering's own records gate, alias gate and floating-point policy run there
+nest 0 of shared: target systolic: accepted
+handoff: nest 0 of shared, binding sha256 bd7db0ce5f70e819d2641b3ade9165f4a982ea4f4faee3af4530f365e56e3b3b
+extents: M 16, N 8, K 12
+operands: the record's closed forms of the views
+records: test/Systolic/Inputs/nest_records.json
+command: systolic-opt test/Systolic/nest_records.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=test/Systolic/Inputs/nest_records.json"
+note: the lowering's own records gate, alias gate and floating-point policy run there
+nest 1 of shared: target systolic: accepted
+handoff: nest 1 of shared, binding sha256 c79b92b32d13fc9e1c69d3eb41438a5a508e5f53885c6b7e06a3a90fbc09510a
+extents: M 16, N 8, K 12
+operands: the record's closed forms of the views
+records: test/Systolic/Inputs/nest_records.json
+command: systolic-opt test/Systolic/nest_records.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=test/Systolic/Inputs/nest_records.json"
+note: the lowering's own records gate, alias gate and floating-point policy run there
+nest 0 of stored: target systolic: accepted
+handoff: nest 0 of stored, binding sha256 e6d7e21911a1b5e61b13247a83373df498370e53fa13328129fb983d55bc473b
+extents: M 16, N 8, K 12
+operands: the record's closed forms of the views
+records: test/Systolic/Inputs/nest_records.json
+command: systolic-opt test/Systolic/nest_records.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=test/Systolic/Inputs/nest_records.json"
+note: the lowering's own records gate, alias gate and floating-point policy run there
+nest 1 of stored: target systolic: accepted
+handoff: nest 1 of stored, binding sha256 2d40034e5f81ac6c2eea3a7f9412247885af0f2ed756504ce922f97b3630277f
+extents: M 16, N 8, K 12
+operands: the record's closed forms of the views
+records: test/Systolic/Inputs/nest_records.json
+command: systolic-opt test/Systolic/nest_records.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=test/Systolic/Inputs/nest_records.json"
+note: the lowering's own records gate, alias gate and floating-point policy run there
+nest 0 of reads: target systolic: accepted
+handoff: nest 0 of reads, binding sha256 2283aec14e703fc1fd387499bf0d599df13cfce156a30dc9c3e8bd820a6f2ded
+extents: M 16, N 8, K 12
+operands: the record's closed forms of the views
+records: test/Systolic/Inputs/nest_records.json
+command: systolic-opt test/Systolic/nest_records.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=test/Systolic/Inputs/nest_records.json"
+note: the lowering's own records gate, alias gate and floating-point policy run there
+nest 1 of reads: target systolic: accepted
+handoff: nest 1 of reads, binding sha256 05204a1a147ace17b1dc2aa9a2600c2acd1985e1beb620e12f11daca9fb7e1c4
+extents: M 16, N 8, K 8
+operands: the record's closed forms of the views
+records: test/Systolic/Inputs/nest_records.json
+command: systolic-opt test/Systolic/nest_records.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=test/Systolic/Inputs/nest_records.json"
+note: the lowering's own records gate, alias gate and floating-point policy run there
+nest 0 of initialized: no contract: the record's status is NO_GEMM: the nest has no multiply-accumulate site
+nest 1 of initialized: target systolic: accepted
+handoff: nest 1 of initialized, binding sha256 e934818ab1d484f3aaec9035c094376ab86b959e6a1d6777deb2f4ee50959537
+extents: M 16, N 8, K 12
+operands: the record's closed forms of the views
+records: test/Systolic/Inputs/nest_records.json
+command: systolic-opt test/Systolic/nest_records.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=test/Systolic/Inputs/nest_records.json"
+note: the lowering's own records gate, alias gate and floating-point policy run there
+nest 2 of initialized: target systolic: accepted
+handoff: nest 2 of initialized, binding sha256 af5da0182b30ad15c1ee4e9cef1b3ecd137e6754e727be862b8f0dd582771d41
+extents: M 16, N 8, K 12
+operands: the record's closed forms of the views
+records: test/Systolic/Inputs/nest_records.json
+command: systolic-opt test/Systolic/nest_records.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=test/Systolic/Inputs/nest_records.json"
+note: the lowering's own records gate, alias gate and floating-point policy run there
+// 10 accepted, 1 refused

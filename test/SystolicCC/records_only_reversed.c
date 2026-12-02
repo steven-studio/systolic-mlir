@@ -1,13 +1,13 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
-// systolic-cc --records-only on nests whose operand runs backwards along a coordinate of the
+// systolic-cc on nests whose operand runs backwards along a coordinate of the
 // output: A flat at 12 (15 - i) + k, B flat at 8 k + (7 - j). An explicit view takes positive
 // element strides, so the lowering counts I (or J) the other way in every operand, and C is
 // then written through a view that runs backwards. The results are the loops', bit for bit.
-// Inputs/records_only_reversed.json: the records of this file's functions, written by
-// gemm-opt-mlir's generalized-gemm-nest-report. Software runtime model (NOT the FPGA).
+// Inputs/records_only_reversed.json: the records of this file's functions, as gemm-opt writes
+// them (Inputs/README.md). Software runtime model (NOT the FPGA).
 //
-// RUN: %systolic-cc --fp-reassociation --verify --explain --records-only --nest-records %S/Inputs/records_only_reversed.json %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: %systolic-cc --fp-reassociation --verify --explain --nest-records %S/Inputs/records_only_reversed.json %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
 // PLAN: note: 'backwards' is offloaded: 5 systolic tile invocation(s)
 // PLAN: note: 'backwards_j' is offloaded: 5 systolic tile invocation(s)
 // RUN: FileCheck %s --check-prefix=REMARKS --input-file=%t.systolic/20-remarks.txt

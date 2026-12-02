@@ -76,7 +76,8 @@
  * silently, since its AST JSON is a different format. This program
  * translates clang's AST, construct by construct, into MLIR. Nothing in it
  * knows about matrix multiplication; a GEMM is recognized later, from the
- * affine IR, by --affine-matmul-to-systolic.
+ * IR this program writes, by gemm-opt (gemm-opt-mlir), and lowered from the
+ * record gemm-opt writes of it by --systolic-lower-from-records.
  *
  * The subset is the one whose meaning is an affine loop nest over arrays,
  * and it is translated exactly; anything outside it is an error with its
@@ -4051,7 +4052,8 @@ static void function(translator *tr, const json_value *fn) {
 /* The sites of the GEMM-like loop nests of a function, for labelling only:
    which loop nests a program's GEMMs are (they get a "GEMM #N" execution
    report), never what is translated or offloaded -- that is decided by the
-   translation above and by --affine-matmul-to-systolic.
+   translation above, by gemm-opt's record of the nest and by the lowering
+   from it (--systolic-lower-from-records).
 
    A site is a multiply-accumulate statement -- L += P, L -= P, L = L + P or
    L = L - P (either order), where P is a product with at least two array

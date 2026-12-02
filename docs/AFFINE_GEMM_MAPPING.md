@@ -1,5 +1,15 @@
 # Affine GEMM mapping — mathematical specification (v2: P0 scope)
 
+> **Historical record (after the cut of the legacy frontend, branch `feat/cut-legacy-frontend`).**
+> This document specifies the recognizer of affine GEMM nests that systolic-mlir had: the
+> legacy frontend (`MLIRSystolicLegacyFrontend`, the pass `--affine-matmul-to-systolic` and the
+> paths built on it). That frontend, its passes and its tests were removed. Which loop nest
+> is a GEMM is now said and proved outside this project, by `gemm-opt` of gemm-opt-mlir, and
+> systolic-mlir lowers a nest from the record it writes (`--systolic-lower-from-records`).
+> The text below is kept as the design record of the removed code. The sources and tests it
+> names are on the branch `feat/p4b-coordinates` (the last state with both pipelines) and
+> before it; nothing below describes what the current tree does.
+
 Status: **implemented** (2026-10-15, uncommitted, on checkpoint `3f21bab`; record:
 `test/gemm_recognition/failures/issues/ISSUE-005-p0-operand-views/`). Written before the source
 changes and corrected where the implementation decided a detail (sections 5, 6, 12). The first

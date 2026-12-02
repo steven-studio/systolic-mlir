@@ -357,62 +357,52 @@ add_test(NAME generalized-gemm-nest-programs-mixed COMMAND "${Python3_EXECUTABLE
   --programs 30 --fills 4 --seed 1 --jobs 4 --loops mixed)
 set_tests_properties(generalized-gemm-nest-programs-mixed PROPERTIES TIMEOUT 3600)
 
-# Stage 1: a nest's record against the production affine recognizer's report, field by
-# field. The production tool is not built here: point GG_SYSTOLIC_OPT at one built from
-# the same sources, and the test exists. It is only run.
-set(GG_SYSTOLIC_OPT "" CACHE FILEPATH "systolic-opt of this source tree, to compare nest records with")
-if(GG_SYSTOLIC_OPT)
-  add_test(NAME generalized-gemm-nest-affine COMMAND "${Python3_EXECUTABLE}"
-    "${GG_FUZZ}/nest_affine_compare.py" --nest-driver $<TARGET_FILE:generalized-gemm-nest-report>
-    --systolic-opt "${GG_SYSTOLIC_OPT}" --index-bit-width 64
-    --functions mm,strict,mmi,offsets,offsetsi,allocated,restrict --twin mmi=mm --twin offsetsi=offsets
-    "${CMAKE_CURRENT_SOURCE_DIR}/test/lit/nest_product.mlir")
-  set_tests_properties(generalized-gemm-nest-affine PROPERTIES TIMEOUT 1200)
-endif()
-
-# Stage 2: the records the production gate's tests read (test/Systolic/Inputs/nest_records*.json)
-# must be what the research tool says of their input today.
+# The records the lowering's tests read (test/Systolic/Inputs/nest_records*.json) must be
+# what the research tool says of their input today.
 add_test(NAME generalized-gemm-nest-gate-records COMMAND "${Python3_EXECUTABLE}"
   "${GG_FUZZ}/nest_gate_records.py" --driver $<TARGET_FILE:generalized-gemm-nest-report>
   --root "${GG_ROOT}" --check)
 set_tests_properties(generalized-gemm-nest-gate-records PROPERTIES TIMEOUT 1800)
 
-# Stage 2, end to end: records, the production pass with nest-records, the FPGA lowering, a
-# run against the software runtime model, results by each nest's numeric contract. Needs the
-# production systolic-opt of this source tree (GG_SYSTOLIC_OPT, above); it is only run.
+# The lowering from records, end to end: records, the backend's pass
+# (--systolic-lower-from-records with nest-records), the FPGA lowering, a run against the
+# software runtime model, results by each nest's numeric contract. The backend is not built
+# here: point GG_SYSTOLIC_OPT at a systolic-opt built from the same sources, and the tests
+# exist. It is only run.
+set(GG_SYSTOLIC_OPT "" CACHE FILEPATH "systolic-opt of this source tree, to lower nests from their records with")
 find_program(GG_LLC llc HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH)
 if(GG_SYSTOLIC_OPT AND GG_LLC)
+  # Nests written with affine.load and affine.store: two nests on one output, chains, a
+  # value moved between them, an output zeroed by a loop.
   add_test(NAME generalized-gemm-nest-e2e COMMAND "${Python3_EXECUTABLE}"
     "${GG_FUZZ}/nest_e2e.py" --nest-driver $<TARGET_FILE:generalized-gemm-nest-report>
     --systolic-opt "${GG_SYSTOLIC_OPT}" --mlir-translate "${GG_MLIR_TRANSLATE}" --llc "${GG_LLC}"
     --clang "${GG_CLANG}" --runtime "${GG_ROOT}/runtime/offload" --llvm-lib "${LLVM_LIBRARY_DIR}")
   set_tests_properties(generalized-gemm-nest-e2e PROPERTIES TIMEOUT 3600)
-  # Stage 3, end to end: nests the production recognizer finds no GEMM in, lowered from their
-  # records (formulas and tables), run, and compared with the original.
+  # Nests that are no affine text (memref.load, indices by arith), lowered from their
+  # records by formulas and by tables, run, and compared with the original.
   add_test(NAME generalized-gemm-nest-driven-e2e COMMAND "${Python3_EXECUTABLE}"
     "${GG_FUZZ}/nest_driven_e2e.py" --nest-driver $<TARGET_FILE:generalized-gemm-nest-report>
     --systolic-opt "${GG_SYSTOLIC_OPT}" --mlir-translate "${GG_MLIR_TRANSLATE}" --llc "${GG_LLC}"
     --clang "${GG_CLANG}" --runtime "${GG_ROOT}/runtime/offload" --llvm-lib "${LLVM_LIBRARY_DIR}")
   set_tests_properties(generalized-gemm-nest-driven-e2e PROPERTIES TIMEOUT 3600)
-  # Stage 3 on scf.for, end to end: GEMMs written with scf.for, verified by the research,
-  # lowered from their records (formulas and tables), run, and compared with the original.
+  # The same on scf.for: GEMMs written with scf.for, verified by the research, lowered from
+  # their records (formulas and tables), run, and compared with the original.
   add_test(NAME generalized-gemm-nest-scf-e2e COMMAND "${Python3_EXECUTABLE}"
     "${GG_FUZZ}/nest_scf_e2e.py" --nest-driver $<TARGET_FILE:generalized-gemm-nest-report>
     --systolic-opt "${GG_SYSTOLIC_OPT}" --mlir-translate "${GG_MLIR_TRANSLATE}" --llc "${GG_LLC}"
     --clang "${GG_CLANG}" --runtime "${GG_ROOT}/runtime/offload" --llvm-lib "${LLVM_LIBRARY_DIR}")
   set_tests_properties(generalized-gemm-nest-scf-e2e PROPERTIES TIMEOUT 3600)
-  # Stage 3 on scf.while, end to end: GEMMs written with counting scf.while loops, and nests
-  # that mix them with for loops, verified by the research, lowered from their records, run,
-  # and compared with the original.
+  # The same on scf.while: GEMMs written with counting scf.while loops, and nests that mix
+  # them with for loops.
   add_test(NAME generalized-gemm-nest-while-e2e COMMAND "${Python3_EXECUTABLE}"
     "${GG_FUZZ}/nest_while_e2e.py" --nest-driver $<TARGET_FILE:generalized-gemm-nest-report>
     --systolic-opt "${GG_SYSTOLIC_OPT}" --mlir-translate "${GG_MLIR_TRANSLATE}" --llc "${GG_LLC}"
     --clang "${GG_CLANG}" --runtime "${GG_ROOT}/runtime/offload" --llvm-lib "${LLVM_LIBRARY_DIR}")
   set_tests_properties(generalized-gemm-nest-while-e2e PROPERTIES TIMEOUT 3600)
-  # Stage 3 on subscripts a loop carries, end to end: GEMMs whose K, or I, subscripts are
-  # carried by an scf.for (iter_args) or an scf.while, verified by the research with index
-  # invariants (--index-invariants), lowered from their records, run, and compared with the
-  # original.
+  # The same on subscripts a loop carries: GEMMs whose K, or I, subscripts are carried by an
+  # scf.for (iter_args) or an scf.while, verified by the research with index invariants
+  # (--index-invariants).
   add_test(NAME generalized-gemm-nest-carried-e2e COMMAND "${Python3_EXECUTABLE}"
     "${GG_FUZZ}/nest_carried_e2e.py" --nest-driver $<TARGET_FILE:generalized-gemm-nest-report>
     --systolic-opt "${GG_SYSTOLIC_OPT}" --mlir-translate "${GG_MLIR_TRANSLATE}" --llc "${GG_LLC}"

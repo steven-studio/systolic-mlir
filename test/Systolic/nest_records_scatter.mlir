@@ -1,6 +1,6 @@
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_scatter.json record-driven=true report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_scatter.json record-driven=true" | FileCheck %s --check-prefix=IR
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_scatter.json record-driven=true" --lower-systolic-matmul-tile-to-fpga | FileCheck %s --check-prefix=SYNC
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_scatter.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_scatter.json" | FileCheck %s --check-prefix=IR
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_scatter.json" --lower-systolic-matmul-tile-to-fpga | FileCheck %s --check-prefix=SYNC
 //
 // Experimental (exp/general-scatter): outputs at non-affine addresses, lowered from their
 // records. Inputs/nest_records_scatter.json is what generalized-gemm-nest-report

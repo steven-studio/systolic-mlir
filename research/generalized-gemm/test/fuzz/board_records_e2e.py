@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Generalized GEMM records mode (formulas / tables) on the real FPGA board.
+"""The lowering from records (formulas / tables) on the real FPGA board.
 
 Reuses the research E2E's kept work (nest_*_e2e.py --keep): the `driven` variant's module was
-lowered with --affine-matmul-to-systolic="nest-records=... record-driven=true", then
+lowered with --systolic-lower-from-records="nest-records=...", then
 --lower-systolic-matmul-tile-to-fpga (sync / async=true), --systolic-runtime-to-llvm,
 mlir-translate, llc -> 70-{sync,async}.o. Nothing is recompiled here. The harness:
 

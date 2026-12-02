@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
 #
-# run.sh [M N K] -- the C GEMM through the affine path, stage by stage.
+# run.sh [M N K] -- the C GEMM through the compiler, stage by stage.
 #
 #   gemm.c                                     00-gemm.c (the source compiled)
 #     -> clang -S -emit-llvm                     10-gemm.ll (LLVM IR, kept)
 #     -> C front end: build/bin/systolic-cfront  20-gemm.affine.mlir
-#        (clang 24 -ast-dump=json -> func/affine/arith/memref MLIR),
-#        checked by systolic-opt (LLVM/MLIR 24)
+#        (clang 24 -ast-dump=json -> func/affine/arith/memref MLIR, with
+#        --static-extents as systolic-cc gives it: a record is of arrays of
+#        static extent), checked by systolic-opt (LLVM/MLIR 24)
 #          FRONTEND=c (default)    the C source through the front end; needs
 #                                  SYSTOLIC_CFRONT_CLANG = a clang 24 -- any
 #                                  other clang is refused, never substituted
 #          FRONTEND=fixture        the hand-written affine nest instead (the
 #                                  input of the first hardware runs)
+#     -> gemm-opt (gemm-opt-mlir)                30-nest-records.json: what it
+#        verified of the nest; 30-handoff.txt: its systolic target's verdict
+#        (gemm-opt --target=systolic). GEMM_OPT names it, else
+#        SYSTOLIC_GEMM_OPT, else gemm-opt on PATH.
 #     -> --systolic-declare-fpga-fleet           the 1x8x8 + 3x4x4 devices
-#        --test-affine-matmul-discovery          30-analysis.txt
-#     -> --affine-matmul-to-systolic             40-systolic.mlir
-#        (recognition, exact affine partition over the fleet's plan, device
+#        --systolic-lower-from-records           40-systolic.mlir
+#        (the nest lowered from its record where the hand-off accepts it:
+#        exact partition of the M x N x K box over the fleet's plan, device
 #        assignment and schedule of the binary-search optimizer)
 #     -> --lower-systolic-matmul-tile-to-fpga    50-fpga.mlir
 #     -> --systolic-runtime-to-llvm              60-llvm.mlir
@@ -49,7 +54,8 @@
 # FPGA does not report what it holds: that the board was programmed with
 # that bitstream is trusted, not verified.
 #
-# Environment: LLVM_BUILD (the LLVM/MLIR 24 build; default
+# Environment: BUILD (this project's build; default <root>/build), GEMM_OPT
+# (gemm-opt of gemm-opt-mlir), LLVM_BUILD (the LLVM/MLIR 24 build; default
 # ~/work/llvm-project/build), CLANG (default clang-18 / clang on PATH),
 # K_MAX_8X8 / K_MAX_4X4 (the fleet's k_max; default 16 / 16), ORDER (the
 # loop order, default ijk: with FRONTEND=c a C source with the loops in that
@@ -80,7 +86,8 @@ case "$FRONTEND" in
   c|fixture) ;;
   *) echo "FRONTEND must be c or fixture, got '$FRONTEND'" >&2; exit 2 ;;
 esac
-CFRONT="$ROOT/build/bin/systolic-cfront"
+BUILD="${BUILD:-$ROOT/build}"
+CFRONT="$BUILD/bin/systolic-cfront"
 case "$BACKEND" in
   soft|board) ;;
   *) echo "BACKEND must be soft or board, got '$BACKEND'" >&2; exit 2 ;;
@@ -88,7 +95,8 @@ esac
 
 LLVM_BUILD="${LLVM_BUILD:-$HOME/work/llvm-project/build}"
 CLANG="${CLANG:-$(command -v clang-18 || command -v clang || true)}"
-SYSTOLIC_OPT="$ROOT/build/bin/systolic-opt"
+SYSTOLIC_OPT="$BUILD/bin/systolic-opt"
+GEMM_OPT="${GEMM_OPT:-${SYSTOLIC_GEMM_OPT:-$(command -v gemm-opt || true)}}"
 MLIR_TRANSLATE="$LLVM_BUILD/bin/mlir-translate"
 LLC="$LLVM_BUILD/bin/llc"
 
@@ -96,7 +104,7 @@ LLC="$LLVM_BUILD/bin/llc"
 # The board's configuration, checked before anything is compiled for it.
 CONFIG_NOTE=""
 if [ "$BACKEND" = board ]; then
-  RTTEST="$ROOT/build/bin/runtime-dispatch-test"
+  RTTEST="$BUILD/bin/runtime-dispatch-test"
   [ -n "${SYSTOLIC_FPGA_CONFIG:-}" ] || {
     echo "BACKEND=board needs SYSTOLIC_FPGA_CONFIG=<the fpga_config.txt next to the programmed .bit>" >&2
     exit 2; }
@@ -149,7 +157,7 @@ elif [ "$SUBMISSION" = async ]; then
 fi
 SUBMISSION_NOTE="$([ "$ASYNC" = 1 ] && echo "asynchronous: fpga_gemm_begin / fpga_tile_submit per tile / fpga_gemm_wait, PIPELINE_DEPTH=${hwdepth:-?} in flight per array" || echo "synchronous: one fpga_matmul_tiled_auto_scheduled per tile")"
 
-OUT="${OUT:-$ROOT/build/test-output/affine_c_gemm/${M}x${N}x${K}$([ "$ORDER" = ijk ] || echo "-$ORDER")$([ "$BACKEND" = soft ] || echo "-$BACKEND")$([ "$FRONTEND" = c ] || echo "-$FRONTEND")}"
+OUT="${OUT:-$BUILD/test-output/affine_c_gemm/${M}x${N}x${K}$([ "$ORDER" = ijk ] || echo "-$ORDER")$([ "$BACKEND" = soft ] || echo "-$BACKEND")$([ "$FRONTEND" = c ] || echo "-$FRONTEND")}"
 mkdir -p "$OUT"
 : > "$OUT/commands.txt"
 
@@ -246,7 +254,7 @@ if [ "$FRONTEND" = c ]; then
     record "C -> MLIR (systolic-cfront)" "BLOCKED" \
       "SYSTOLIC_CFRONT_CLANG is not set (a clang 24, e.g. ~/work/clang24-build/bin/clang); no other clang is used in its place"
   elif run "C -> MLIR (systolic-cfront)" "$OUT/20-cfront.log" \
-      "$CFRONT" --clang "$SYSTOLIC_CFRONT_CLANG" "${DEFS[@]}" \
+      "$CFRONT" --clang "$SYSTOLIC_CFRONT_CLANG" --static-extents "${DEFS[@]}" \
       "$OUT/00-gemm.c" -o "$OUT/20-gemm.affine.mlir" &&
     run "C -> MLIR (systolic-cfront)" "$OUT/20-verify.log" \
       "$SYSTOLIC_OPT" "$OUT/20-gemm.affine.mlir" -o /dev/null; then
@@ -293,26 +301,35 @@ FLEET="--systolic-declare-fpga-fleet=k-max-8x8=$K_MAX_8X8 k-max-4x4=$K_MAX_4X4 p
 PHYS="--lower-systolic-matmul-tile-to-fpga=phys-k-max-8x8=$K_MAX_8X8 phys-k-max-4x4=$K_MAX_4X4$([ "$ASYNC" = 1 ] && echo ' async=true')"
 
 # ---------------------------------------------------------------------------
-# 3. Affine analysis and partition (report only; the IR is not changed).
-if run "Affine analysis + partition" "$OUT/30-analysis.txt" \
-    "$SYSTOLIC_OPT" "$FLEET" --test-affine-matmul-discovery \
-    "$OUT/20-gemm.affine.mlir" -o /dev/null; then
-  regions="$(sed -n 's/.*fleet partition: \([0-9]*\) regions, exact.*/\1/p' "$OUT/30-analysis.txt")"
+# 3. The record of the nest and its hand-off: gemm-opt (the IR is not
+#    changed). Every pair of the function's three roots is named separate for
+#    the analysis; the lowering proves the two it rests on (restrict) itself.
+if [ "$BROKEN" = 0 ] && { [ -z "$GEMM_OPT" ] || [ ! -x "$GEMM_OPT" ]; }; then
+  BROKEN=1
+  record "GEMM record + hand-off (gemm-opt)" "BLOCKED" \
+    "gemm-opt was not found (GEMM_OPT, SYSTOLIC_GEMM_OPT or PATH): a nest is lowered only from the record it writes"
+elif run "GEMM record + hand-off (gemm-opt)" "$OUT/30-gemm-opt.log" \
+    "$GEMM_OPT" "$OUT/20-gemm.affine.mlir" --index-bit-width=64 \
+    "--authorize=roots 0 and 1 are separate,roots 0 and 2 are separate,roots 1 and 2 are separate" \
+    --max-level=1 --candidates-per-group=4 --timeout-ms=30000 -o "$OUT/30-nest-records.json" &&
+  run "GEMM record + hand-off (gemm-opt)" "$OUT/30-handoff.log" \
+    "$GEMM_OPT" --target=systolic "--records=$OUT/30-nest-records.json" --index-bit-width=64 \
+    "$OUT/20-gemm.affine.mlir" -o "$OUT/30-handoff.txt"; then
   ok=0
-  grep -q "recognition result: success" "$OUT/30-analysis.txt" &&
-    grep -q "row extent: static $M" "$OUT/30-analysis.txt" &&
-    grep -q "column extent: static $N" "$OUT/30-analysis.txt" &&
-    grep -q "reduction extent: static $K" "$OUT/30-analysis.txt" &&
-    [ -n "$regions" ] && ok=1
-  check "Affine analysis + partition" "$ok" \
-    "GEMM ${M}x${N}x${K} recognized; ${regions:-no} exact regions"
+  grep -q "^nest 0 of $KERNEL: target systolic: accepted\$" "$OUT/30-handoff.txt" &&
+    grep -q "^extents: M $M, N $N, K $K\$" "$OUT/30-handoff.txt" && ok=1
+  check "GEMM record + hand-off (gemm-opt)" "$ok" \
+    "GEMM ${M}x${N}x${K}: $(grep -m1 "^nest 0 of $KERNEL: " "$OUT/30-handoff.txt" | cut -c1-160)"
 fi
 
 # ---------------------------------------------------------------------------
-# 4. Affine -> systolic.matmul_tile (partition, devices, schedule).
-if run "Affine -> Systolic dialect" "$OUT/40-systolic.log" \
-    "$SYSTOLIC_OPT" "$FLEET" "--affine-matmul-to-systolic=report=true allow-fp-reassociation=true" \
+# 4. The nest -> systolic.matmul_tile, from its record (partition, devices,
+#    schedule).
+if run "Record -> Systolic dialect" "$OUT/40-systolic.log" \
+    "$SYSTOLIC_OPT" "$FLEET" \
+    "--systolic-lower-from-records=nest-records=$OUT/30-nest-records.json handoff=$OUT/30-handoff.txt report=true allow-fp-reassociation=true" \
     "$OUT/20-gemm.affine.mlir" -o "$OUT/40-systolic.mlir"; then
+  regions="$(sed -n "s/.*remark: GEMM ${M}x${N}x${K} of nest 0 of $KERNEL lowered from its record as \\([0-9]*\\) exact region(s).*/\\1/p" "$OUT/40-systolic.log")"
   tiles="$(grep -c 'systolic.matmul_tile' "$OUT/40-systolic.mlir")"
   assigned="$(grep -c 'systolic.matmul_tile.* on @acc_.* est_cycles = [0-9]* start_cycle = [0-9]*' "$OUT/40-systolic.mlir")"
   loops="$(grep -c 'affine.for' "$OUT/40-systolic.mlir")"
@@ -320,7 +337,7 @@ if run "Affine -> Systolic dialect" "$OUT/40-systolic.log" \
   [ "$tiles" -gt 0 ] && [ "$tiles" = "$assigned" ] && [ "$loops" = 0 ] &&
     [ "$tiles" = "$regions" ] && ok=1
   devices="$(grep -o 'on @acc_[0-9x_]*' "$OUT/40-systolic.mlir" | sort | uniq -c | awk '{printf "%s%s x%s", sep, $3, $1; sep=", "}')"
-  check "Affine -> Systolic dialect" "$ok" \
+  check "Record -> Systolic dialect" "$ok" \
     "$tiles matmul_tile ($assigned scheduled, $loops affine.for left): $devices"
 fi
 
@@ -371,7 +388,7 @@ fi
 #    non-contiguous views call (systolic-matmul's JIT links it too).
 if [ "$BACKEND" = board ]; then
   RUNTIME_SRC=("$ROOT/runtime/offload/board_stats.c" -I"$ROOT/runtime" -I"$ROOT/runtime/offload"
-               "$ROOT/build/runtime/libsystolic_fpga_runtime.a"
+               "$BUILD/runtime/libsystolic_fpga_runtime.a"
                $(pkg-config --libs libftdi1) -lstdc++)
   RUN_ENV=(env SYSTOLIC_FPGA_CONFIG="$SYSTOLIC_FPGA_CONFIG"
            SYSTOLIC_RUNTIME_TRACE=1 SYSTOLIC_RUNTIME_TIMING=1)
@@ -426,7 +443,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-printf '\nC GEMM %sx%sx%s (loop order %s, %s runtime, %s submission) through the affine path  (artifacts: %s)\n\n' \
+printf '\nC GEMM %sx%sx%s (loop order %s, %s runtime, %s submission) through the compiler  (artifacts: %s)\n\n' \
   "$M" "$N" "$K" "$ORDER" "$BACKEND" "$([ "$ASYNC" = 1 ] && echo asynchronous || echo synchronous)" "$OUT"
 for i in "${!STAGES[@]}"; do
   printf '  %-8s %-58s %s\n' "${STATUS[$i]}" "${STAGES[$i]}" "${NOTES[$i]}"

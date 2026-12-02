@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Stage 3 (docs/GENERALIZED_GEMM_SCOPE.md), end to end: GEMMs in loop nests the production
-recognizer finds no GEMM in, lowered from their records, run, and compared with the original.
+"""Stage 3 (docs/GENERALIZED_GEMM_SCOPE.md), end to end: GEMMs in loop nests that are no
+affine text, lowered from their records, run, and compared with the original.
 
-The production recognizer reads affine.load and affine.store; the nests here read and write
-with memref.load and memref.store, their indices computed by arith, so it finds no GEMM in them
-and leaves them as written. The research recognizer verifies them, and with
---affine-matmul-to-systolic="nest-records=FILE record-driven=true" the pass lowers them from
+The nests here read and write with memref.load and memref.store, their indices computed by
+arith: nothing in them is affine.load or affine.store. The research recognizer verifies them,
+and with --systolic-lower-from-records="nest-records=FILE" the backend's pass lowers them from
 their records (Systolic/NestRecordLowering.h): by the record's closed forms of the views
 where it has them (formulas), by tables of the nest's own addresses over its static domain
 where the research proposed no closed form (tables: gather, tiles, scatter).
@@ -14,11 +13,10 @@ The machinery is nest_e2e.py's (the programs printed from specs, the C driver an
 reference in plain C, the numeric contract, the call order, the invocation counts). For each
 variant of records and options:
 
-  driven        the research tool's records, every pair of roots authorized; record-driven
-  records       the same records without record-driven: stage 2 alone
-  off           no records: the pass as it is without the option
-  stale         the records, record-driven, and a program whose first nest changed since
-  unauthorized  records made with no pair authorized: nothing verified; record-driven
+  driven        the research tool's records, every pair of roots authorized
+  stale         the records, and a program whose first nest changed since
+  unauthorized  records made with no pair authorized: nothing verified, nothing lowered,
+                and what runs is the program as written
 
 the module is lowered (synchronously and asynchronously, to LLVM, to an object), linked with a
 C driver and the software runtime model, run, and every function's arrays compared with the
@@ -74,8 +72,8 @@ FUNCTIONS = [
      "arrays": [("a", 16, 12, False), ("b", 12, 8, False), ("c", 16, 8, True), ("d", 12, 8, False)],
      "statements": [e2e.product("c", "a", "b", BOX, access="memref"),
                     e2e.product("c", "a", "d", BOX, access="memref")]},
-    # An affine nest (stage 2: the recognizer and its record), then a nest only stage 3 lowers,
-    # on one output.
+    # A nest written with affine.load and affine.store, then one written with memref.load and
+    # arith, on one output: each from its own record.
     {"name": "drv_mixed", "element": "f32",
      "arrays": [("a", 16, 12, False), ("b", 12, 8, False), ("c", 16, 8, True), ("d", 12, 8, False)],
      "statements": [e2e.product("c", "a", "b", BOX),
@@ -129,12 +127,10 @@ def main():
         driven = (affine | memref) - strict
         plan = [
             # name, specs, records, option, lowered, lowered by tables
-            ("driven", specs, work / "records.json", " record-driven=true", driven, tabled),
-            ("records", specs, work / "records.json", "", affine, set()),
-            ("off", specs, None, "", affine, set()),
-            ("stale", functions(stale=True), work / "records.json", " record-driven=true",
+            ("driven", specs, work / "records.json", "", driven, tabled),
+            ("stale", functions(stale=True), work / "records.json", "",
              driven - {("drv_formulas", 0)}, tabled),
-            ("unauthorized", specs, work / "unauthorized.json", " record-driven=true", set(), set()),
+            ("unauthorized", specs, work / "unauthorized.json", "", set(), set()),
         ]
         for name, source, records_path, option, expected, expected_tabled in plan:
             try:

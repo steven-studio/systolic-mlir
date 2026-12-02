@@ -14,17 +14,6 @@
 // RUN: systolic-opt %t.div.mlir -o /dev/null
 // RUN: %cfront -DSPELL=2 -DM=2 -DN=1 -DK=2 %s -o %t.small.mlir
 // RUN: systolic-opt %t.small.mlir -o /dev/null
-// RUN: systolic-opt --systolic-declare-fpga-fleet --test-affine-matmul-discovery %t.ternary.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=DISC
-// RUN: systolic-opt --systolic-declare-fpga-fleet "--affine-matmul-to-systolic=report=true allow-fp-reassociation=true" %t.ternary.mlir -o %t.sys.mlir 2>%t.legal
-// RUN: FileCheck %s --check-prefix=LEGAL --input-file=%t.legal
-// RUN: FileCheck %s --check-prefix=SYS --input-file=%t.sys.mlir
-// RUN: systolic-opt %t.sys.mlir -o /dev/null
-// RUN: systolic-opt --lower-systolic-matmul-tile-to-fpga %t.sys.mlir -o %t.fpga.mlir
-// RUN: FileCheck %s --check-prefix=FPGA --input-file=%t.fpga.mlir
-// RUN: systolic-opt --systolic-runtime-to-llvm %t.fpga.mlir -o %t.llvm.mlir
-// RUN: FileCheck %s --check-prefix=LLVM --input-file=%t.llvm.mlir
-// RUN: systolic-opt --systolic-declare-fpga-fleet --affine-matmul-to-systolic %t.ternary.mlir -o %t.strict.mlir
-// RUN: FileCheck %s --check-prefix=STRICT --input-file=%t.strict.mlir
 
 #ifndef M
 #define M 10
@@ -70,28 +59,3 @@ void tiled(float A[restrict M][K], float B[restrict K][N], float C[restrict M][N
 // FRONT: arith.mulf
 // FRONT-NEXT: {{.*}}arith.addf
 // FRONT-NEXT: affine.store
-// DISC: recognition result: success
-// DISC-NEXT: {{.*}}scope: {{.*}}the point band of a tiling
-// DISC: coverage: PROVEN_VALID
-// DISC-SAME: dependence: PROVEN_VALID
-// DISC-SAME: execution order: PROVEN_VALID
-// LEGAL: coverage: PROVEN_VALID
-// LEGAL-SAME: dependence: PROVEN_VALID
-// LEGAL-SAME: execution order: PROVEN_VALID
-// LEGAL-SAME: untiling: PROVEN_VALID (performed)
-// SYS-LABEL: func.func @tiled(
-// SYS-COUNT-6: systolic.matmul_tile
-// SYS-NOT: systolic.matmul_tile
-// FPGA-LABEL: func.func @tiled(
-// FPGA-COUNT-6: llvm.call @fpga_matmul_tiled_auto_scheduled
-// FPGA-NOT: llvm.call @fpga_matmul_tiled_auto_scheduled
-// LLVM-LABEL: llvm.func @tiled(
-// LLVM-COUNT-6: llvm.call @fpga_matmul_tiled_auto_scheduled
-// LLVM-NOT: llvm.call @fpga_matmul_tiled_auto_scheduled
-// STRICT-LABEL: func.func @tiled(
-// STRICT-NOT: systolic.matmul_tile
-// STRICT: arith.mulf
-// STRICT-NOT: fastmath
-// STRICT: arith.addf
-// STRICT-NOT: fastmath
-// STRICT-NOT: systolic.matmul_tile

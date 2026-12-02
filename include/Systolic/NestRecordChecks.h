@@ -1,13 +1,13 @@
 //===- NestRecordChecks.h - A record of a loop nest, by itself ----*- C++ -*-===//
 //
-// What every reader of a file of records does before it uses one (stages 2 and 3 of
-// docs/GENERALIZED_GEMM_SCOPE.md, and the lowering from records alone): the file read once,
-// the bindings of a module's outermost loops as the input has them, and the checks of a
-// record by itself (checkRecordAtNest): about this nest of this input, complete, verified,
-// and authorizing nothing.
+// What a reader of a file of records does before it uses one (the lowering from records,
+// stage 3 of docs/GENERALIZED_GEMM_SCOPE.md): the file read once, the bindings of a module's
+// outermost loops as the input has them, and the checks of a record by itself
+// (checkRecordAtNest): about this nest of this input, complete, verified, and authorizing
+// nothing.
 //
-// Nothing here knows the affine recognizer. What compares a record with what that
-// recognizer found is Systolic/NestRecordGate.h, which is the legacy frontend's.
+// Nothing here knows a recognizer: this project has none. A record is gemm-opt's
+// (gemm-opt-mlir), and is compared with nothing but the nest in front of it.
 //
 //===----------------------------------------------------------------------===//
 #ifndef SYSTOLIC_NESTRECORDCHECKS_H
@@ -56,14 +56,6 @@ private:
 class BoundNests {
 public:
   explicit BoundNests(ModuleOp module);
-  /// The outermost loops of `module` as it stands now that are still the nests of
-  /// `atInput` (made before anything was lowered): of the same function, and with the
-  /// binding recomputed now, at the nest's ordinal in `atInput` and over the roots numbered
-  /// now, equal to its binding in `atInput` (text and hash). Every other loop is no nest of
-  /// the result: one the pass changed, one it made, or one that was no nest of `atInput`.
-  /// For the fallback after the pass's own paths (generalized-fallback), where nests before
-  /// a loop may have been lowered and its position among the outermost loops has moved.
-  BoundNests(ModuleOp module, const BoundNests &atInput);
 
   struct Nest {
     func::FuncOp function;

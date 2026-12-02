@@ -1,11 +1,13 @@
-// RUN: systolic-opt --systolic-declare-fpga-fleet --affine-matmul-to-systolic=allow-fp-reassociation=true \
+// RUN: systolic-opt --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/affine_to_fpga_pipeline_async.json allow-fp-reassociation=true" \
 // RUN:   --lower-systolic-matmul-tile-to-fpga="async=true" %s \
 // RUN:   | FileCheck %s --implicit-check-not=fpga_matmul_tiled_auto_scheduled --implicit-check-not='memref<8x8xf32, strided' --implicit-check-not='memref<4x4xf32, strided'
-// RUN: systolic-opt --systolic-declare-fpga-fleet --affine-matmul-to-systolic=allow-fp-reassociation=true \
+// RUN: systolic-opt --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/affine_to_fpga_pipeline_async.json allow-fp-reassociation=true" \
 // RUN:   --lower-systolic-matmul-tile-to-fpga="async=true" --systolic-runtime-to-llvm %s \
 // RUN:   | FileCheck %s --check-prefix=LLVM
 
-// The affine path through the asynchronous FPGA lowering: one GEMM of ten
+// An affine loop nest, lowered from its record
+// (Inputs/affine_to_fpga_pipeline_async.json, as `gemm-opt` writes it of this
+// file), through the asynchronous FPGA lowering: one GEMM of ten
 // output blocks is one fpga_gemm_begin, ten fpga_tile_submit -- each with a
 // pointer straight into C's own buffer (the memref argument the front end
 // bracketed with a restrict, writable to_tensor), row stride 16 -- and ONE
@@ -33,23 +35,14 @@
 // CHECK:       bufferization.materialize_in_destination
 // CHECK:       return
 
-// The C front end's shape of the same GEMM (test/e2e/affine_c, systolic-cc):
-// the arguments are memref<?x16xf32> and the front end views the 16x16 the
-// loops cover as a strided subview, so C's root is the to_tensor of a
-// memref<16x16xf32, strided<[16, 1]>>. Row-major with a static offset, so
-// it is an output-block root too: the pointers go straight into the view
-// (ldc = 16 from its stride) and the one wait follows the last submit.
+// The same loops over arrays whose leading extent is known only at run time
+// (memref<?x16xf32>): gemm-opt verifies nothing of such a nest (its record is
+// NOT_VERIFIED: a record is of static extents, which is why systolic-cc has
+// the front end write them), so nothing is lowered and the loops stay.
 // CHECK-LABEL: func.func @gemm_dyn
-// CHECK-SAME: (%[[DA:.*]]: memref<?x16xf32> {llvm.noalias}, %[[DB:.*]]: memref<?x16xf32> {llvm.noalias}, %[[DC:.*]]: memref<?x16xf32> {llvm.noalias})
-// CHECK:       %[[CV:.*]] = memref.subview %[[DC]][0, 0] [16, 16] [1, 1] : memref<?x16xf32> to memref<16x16xf32, strided<[16, 1]>>
-// CHECK:       bufferization.to_tensor %[[CV]] restrict writable
-// CHECK:       memref.extract_aligned_pointer_as_index %[[CV]]
-// CHECK:       llvm.call @fpga_gemm_begin
-// CHECK-COUNT-10: llvm.call @fpga_tile_submit
-// CHECK-NOT:   llvm.call @fpga_gemm_wait
-// CHECK:       llvm.call @fpga_gemm_wait
-// CHECK-NOT:   llvm.call @fpga_tile_submit
-// CHECK:       bufferization.materialize_in_destination
+// CHECK-NOT:   llvm.call
+// CHECK:       affine.for
+// CHECK-NOT:   llvm.call
 // CHECK:       return
 
 // LLVM-LABEL: llvm.func @gemm
@@ -59,11 +52,7 @@
 // LLVM:       llvm.call @fpga_gemm_wait
 // LLVM-NOT:   llvm.call @fpga_tile_submit
 // LLVM-LABEL: llvm.func @gemm_dyn
-// LLVM:       llvm.call @fpga_gemm_begin
-// LLVM-COUNT-10: llvm.call @fpga_tile_submit
-// LLVM-NOT:   llvm.call @fpga_gemm_wait
-// LLVM:       llvm.call @fpga_gemm_wait
-// LLVM-NOT:   llvm.call @fpga_tile_submit
+// LLVM-NOT:   llvm.call @fpga_
 // LLVM-NOT:   systolic.
 // LLVM-NOT:   affine.
 // LLVM-NOT:   bufferization.

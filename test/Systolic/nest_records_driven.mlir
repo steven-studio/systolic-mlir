@@ -1,27 +1,22 @@
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_driven.json record-driven=true report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_driven.json record-driven=true" | FileCheck %s --check-prefix=TILES
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_driven.json record-driven=true" --lower-systolic-matmul-tile-to-fpga=async=true | FileCheck %s --check-prefix=ASYNC
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_driven.json record-driven=true" --lower-systolic-matmul-tile-to-fpga | FileCheck %s --check-prefix=SYNC
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_driven.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=STAGE2
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=OFF
-// RUN: not systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=NORECORDS
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_driven.json record-driven=true" --mlir-print-elementsattrs-with-hex-if-larger=-1 | FileCheck %s --check-prefix=PERMTABLE
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_driven.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_driven.json" | FileCheck %s --check-prefix=TILES
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_driven.json" --lower-systolic-matmul-tile-to-fpga=async=true | FileCheck %s --check-prefix=ASYNC
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_driven.json" --lower-systolic-matmul-tile-to-fpga | FileCheck %s --check-prefix=SYNC
+// RUN: not systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records -o /dev/null 2>&1 | FileCheck %s --check-prefix=NORECORDS
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_driven.json" --mlir-print-elementsattrs-with-hex-if-larger=-1 | FileCheck %s --check-prefix=PERMTABLE
 //
-// Stage 3 of docs/GENERALIZED_GEMM_SCOPE.md: GEMMs the production recognizer finds no GEMM in
-// (they read and write with memref.load and memref.store, their indices computed by arith),
-// lowered from their records (Systolic/NestRecordLowering.h): by the record's closed forms of
-// the views, each checked against the nest's own index arithmetic, or, where the research has
-// no affine closed form, by tables of the nest's addresses over its static domain, gathered and
-// scattered. Inputs/nest_records_driven.json is what generalized-gemm-nest-report says of this
-// file (every pair of roots authorized, 64-bit index), written and checked by
-// research/generalized-gemm/test/fuzz/nest_gate_records.py. The functions are
-// nest_driven_e2e.py's, which runs them; nest_records_driven_refusals.mlir has the refusals.
+// Stage 3 of docs/GENERALIZED_GEMM_SCOPE.md: GEMMs lowered from their records
+// (Systolic/NestRecordLowering.h), most of them written with memref.load and memref.store and
+// their indices computed by arith: by the record's closed forms of the views, each checked
+// against the nest's own index arithmetic, or, where the record has no affine closed form, by
+// tables of the nest's addresses over its static domain, gathered and scattered.
+// Inputs/nest_records_driven.json is a file of records of this file's nests (every pair of
+// roots authorized, 64-bit index), as the recognizer wrote it.
+// nest_records_driven_refusals.mlir has the refusals.
 //
-// Stage 2 first (the recognizer's GEMMs, each with its record), then stage 3, nest by nest in
-// program order: four by the record's formulas, two by tables, two nests on one output, the
-// stage 3 nest after a stage 2 one, and the refusal of the floating-point policy.
-// REMARK: remark: nest record agrees: nest 0 of mixed
-// REMARK: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
+// Nest by nest in program order: four by the record's formulas, two by tables, two nests on
+// one output, an affine nest and a memref one in one function, and the refusal of the
+// floating-point policy.
 // REMARK: remark: GEMM 16x8x12 of nest 0 of formulas lowered from its record as 5 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic)
 // REMARK: remark: GEMM 16x8x12 of nest 0 of transposed lowered from its record as 5 exact region(s) (formulas:
 // REMARK: remark: GEMM 16x8x12 of nest 0 of flat lowered from its record as 5 exact region(s) (formulas:
@@ -30,6 +25,7 @@
 // REMARK: remark: GEMM 16x8x12 of nest 0 of tables_perm lowered from its record as 5 exact region(s) (tables:
 // REMARK: remark: GEMM 16x8x12 of nest 0 of shared lowered from its record as 5 exact region(s) (formulas:
 // REMARK: remark: GEMM 16x8x12 of nest 1 of shared lowered from its record as 5 exact region(s) (formulas:
+// REMARK: remark: GEMM 16x8x12 of nest 0 of mixed lowered from its record as 5 exact region(s) (formulas:
 // REMARK: remark: GEMM 16x8x12 of nest 1 of mixed lowered from its record as 5 exact region(s) (formulas:
 // REMARK: remark: GEMM not lowered from its record: nest 0 of strict: floating-point reassociation is not permitted
 // REMARK: remark: GEMM 16x8x12 of nest 0 of tables_affine_mod lowered from its record as 5 exact region(s) (tables:
@@ -172,17 +168,8 @@
 // SYNC-LABEL: func.func @tables_affine_mod
 // SYNC-COUNT-5: llvm.call @fpga_matmul_tiled_auto_scheduled
 //
-// Without record-driven, stage 2 alone: the recognizer's GEMM in @mixed, nothing from a record.
-// STAGE2-NOT: from its record
-// STAGE2: remark: nest record agrees: nest 0 of mixed
-// STAGE2: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
-// STAGE2-NOT: from its record
-// Without records: the pass as it is; the recognizer finds its one GEMM.
-// OFF-NOT: {{nest record|from its record}}
-// OFF: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
-// OFF-NOT: {{nest record|from its record}}
-// record-driven reads nest-records' records: alone, it is an error.
-// NORECORDS: error: affine-matmul-to-systolic: record-driven reads the records of nest-records, and none is given
+// The pass reads nest-records' records: without the option it is an error.
+// NORECORDS: error: systolic-lower-from-records: nest-records names the file of records, and none is given
 // The research verifies the views (I, K), (K, J), (I, J); the formulas are the nest's indices.
 func.func @formulas(%a: memref<16x12xf32>, %b: memref<12x8xf32>, %c: memref<16x8xf32> {llvm.noalias}) {
   affine.for %i0 = 0 to 16 {
@@ -350,8 +337,8 @@ func.func @shared(%a: memref<16x12xf32>, %b: memref<12x8xf32>, %c: memref<16x8xf
   return
 }
 
-// An affine nest (the production recognizer and its record, stage 2), then a nest only
-// stage 3 lowers, on one output.
+// An affine nest (affine.load, affine.store), then a nest written with memref.load and
+// memref.store, on one output: each lowered from its record.
 func.func @mixed(%a: memref<16x12xf32>, %b: memref<12x8xf32>, %c: memref<16x8xf32> {llvm.noalias}, %d: memref<12x8xf32>) {
   affine.for %i0 = 0 to 16 {
     affine.for %j0 = 0 to 8 {

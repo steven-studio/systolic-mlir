@@ -1,9 +1,8 @@
 //===- MatmulTileLowering.h - What the GEMM lowerings share ------*- C++ -*-===//
 //
-// The steps that every lowering of a GEMM C += A * B to systolic.matmul_tile takes, whichever
-// analysis found the GEMM: the lowering of a GEMM the affine recognizer finds
-// (AffineMatmulToSystolic.cpp) and the lowering of a loop nest from its record
-// (GeneralizedMatmulToSystolic.cpp). One implementation of each:
+// The steps that a lowering of a GEMM C += A * B to systolic.matmul_tile takes, whichever
+// analysis found the GEMM. Their one caller is the lowering of a loop nest from its record
+// (RecordDrivenLowering.cpp). One implementation of each:
 //
 //   provablyDisjointFromOutput   the alias gate: A and B apart from C
 //   LogicalOperand               an operand as the logical matrix it holds
@@ -53,9 +52,9 @@
 namespace mlir {
 namespace systolic {
 
-/// A tile as a box of the iteration domain (Systolic/AffineMatmulPartitioning.h). Only the
-/// affine lowering, which proves the partition on a domain of its own, takes the boxes; a
-/// file that does not has no use for that header and does not get it from this one.
+/// A tile as a box of the iteration domain (Systolic/LogicalBox.h). Only a caller that
+/// proves the partition on a domain of its own takes the boxes; a file that does not has no
+/// use for that header and does not get it from this one.
 struct LogicalBox;
 
 /// Whether `input` provably does not overlap `output`, the memref the GEMM
@@ -112,8 +111,8 @@ struct LogicalOperand {
   std::array<int64_t, 2> elementStrides{1, 1};
   SmallVector<int64_t> elementBatchCoefficients;
   // Per memref dimension, the run-time offset the access adds through the
-  // nest's symbols (LogicalMatmul::symbolicA/B/C: C[r0 + i][j] offsets the
-  // rows by the parameter r0), as a map of no dims over `symbols` -- a
+  // nest's symbols (C[r0 + i][j] offsets the rows by the parameter r0), as a
+  // map of no dims over `symbols` -- a
   // "dynamic offset" of another kind than the batch terms: the view is
   // taken at run time, offset by the symbols' values. Null when the access
   // has none.

@@ -5,6 +5,7 @@ config.mlir_obj_dir = "@MLIR_BINARY_DIR@"
 config.systolic_obj_root = "@CMAKE_BINARY_DIR@"
 config.systolic_tools_dir = "@CMAKE_BINARY_DIR@/bin"
 config.cfront_clang = "@SYSTOLIC_CFRONT_CLANG@"
+config.gemm_opt = "@SYSTOLIC_GEMM_OPT@"
 
 import lit.llvm
 lit.llvm.initialize(lit_config, config)

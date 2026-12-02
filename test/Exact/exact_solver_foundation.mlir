@@ -17,7 +17,7 @@
 // INDEPENDENT: archive: {{[0-9]+}} undefined symbols, none forbidden
 // INDEPENDENT: checker: {{[0-9]+}} calls into the solver, all Int helpers or its counter
 // INDEPENDENT: test binary: no LLVM solver code linked
-// INDEPENDENT: production: solver not linked, LLVM Simplex still in use
+// INDEPENDENT: production: solver not linked, and no LLVM Simplex: production decides nothing
 // INDEPENDENT: provenance: declaration and runtime evidence verified
 //
 // Provenance from repositories built in a known state, including every case

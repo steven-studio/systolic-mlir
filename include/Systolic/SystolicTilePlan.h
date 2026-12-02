@@ -7,9 +7,9 @@
 // invocation. Both IR producers of systolic.matmul_tile on a fleet use it:
 //
 //   linalg.matmul          --systolic-binary-search-tile-matmul
-//   recognized affine GEMM --affine-matmul-to-systolic (through the exact
-//                          affine partition of its iteration domain,
-//                          AffineMatmulPartitioning.h)
+//   a GEMM of a loop nest  --systolic-lower-from-records (through the exact
+//                          partition of its M x N x K box,
+//                          Systolic/MatmulTileLowering.h)
 //
 // so the two cannot decompose, assign or schedule the same GEMM differently.
 //
@@ -100,7 +100,7 @@ Value emitSystolicTilePlan(OpBuilder &builder, Location loc, Value A, Value B,
 /// The first systolic.gemm index no matmul_tile of `module` carries yet: 0
 /// in a fresh module, one past the largest index present otherwise. Both IR
 /// producers number the GEMMs they emit from it, so a module through which
-/// the linalg and the affine path both run keeps every GEMM's index unique
+/// the linalg path and the lowering from records both run keeps every GEMM's index unique
 /// (the asynchronous lowering groups a GEMM's tiles by it).
 int64_t nextSystolicGemmIndex(ModuleOp module);
 

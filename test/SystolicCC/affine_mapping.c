@@ -1,4 +1,4 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
 // The affine GEMM mapping end to end (docs/AFFINE_GEMM_MAPPING.md): five
 // kernels whose loops and subscripts are not the canonical
@@ -22,7 +22,7 @@
 // NO REAL HARDWARE HERE: the software runtime model computes every tile;
 // SOFT_RUNTIME_MOCK_HARDWARE=1 makes it claim to be the FPGA.
 //
-// RUN: %systolic-cc --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_mapping.json --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
 // PLAN-DAG: note: 'expressions' is offloaded:
 // PLAN-DAG: note: 'runs_once' is offloaded:
 // PLAN-DAG: note: 'steps' is offloaded:
@@ -44,7 +44,7 @@
 //
 // With --verify every offloaded call is also compared with the function as
 // written, run on the CPU.
-// RUN: %systolic-cc --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_mapping.json --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.v 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
 // VERIFY-COUNT-5: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY-NOT: MISMATCH

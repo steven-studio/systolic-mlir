@@ -1,5 +1,12 @@
 # Generalized GEMM recognition: Phase G3b, coordinate synthesis
 
+> **Note (after the cut of the legacy frontend, branch `feat/cut-legacy-frontend`).** The
+> experimental lowerings this document describes through the legacy pass and systolic-cc's
+> fallback (gathers, scatter-adds, outputs whose address reads k) were reached with records of
+> this tree's own research tool run with `--admit-gather`. The driver now takes its records
+> from `gemm-opt` of gemm-opt-mlir, which has no such admission, and gives the front end no
+> `--gather-subscripts`: those nests are not offloaded any more. The text is kept as a record.
+
 G3b synthesizes coordinates (P, I, J, K) as terms, for programs that canonical
 recovery cannot split and across symbolic parameters. A bounded enumerator proposes
 atoms, a SAT selector assigns them to axes, and independent checkers decide what the

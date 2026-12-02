@@ -251,7 +251,7 @@ tile/s），**看不出重疊帶來的加速**；它證明的是正確性與「�
   兩行格式不變，harness 的 verdict 照用。設定檔沒有 `COMPLETION_HEADER=1` 直接退出 4。
   **2026-10-18 起這是預設**：不加旗標時設定檔有 `COMPLETION_HEADER=1` 就走非同步 lowering，
   `--sync` 才回到同步 runtime（第 10 節）。
-- affine 路徑（`--affine-matmul-to-systolic` 的輸出，C 是 `bufferization.to_tensor %C restrict
+- 迴圈巢狀的降階（當時為 `--affine-matmul-to-systolic`，舊前端移除後為 `--systolic-lower-from-records` 的輸出，C 是 `bufferization.to_tensor %C restrict
   writable` 包起來的 memref）：lowering 現在把這個 restrict、writable、row-major（identity，或
   C front end 對 `memref<?x16xf32>` 引數取的 `strided<[16, 1]>` 靜態 subview）的 to_tensor 當成
   output block 的根（原本只收函式的 tensor 引數），直接用它的 memref（不再經 `to_buffer`），

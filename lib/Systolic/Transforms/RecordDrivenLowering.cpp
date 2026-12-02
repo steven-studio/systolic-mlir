@@ -6,13 +6,11 @@
 // affine, arith or memref dialects and looks up no symbol, and it does not see the affine
 // recognizer. Both boundaries are a test (test/Systolic/architecture_layering.mlir).
 //
-// The code of lowerRecordDriven and lowerDrivenNests was GeneralizedMatmulToSystolic.cpp's
-// and is unchanged; that file now calls it here.
-//
 //===----------------------------------------------------------------------===//
 
 #include "Systolic/RecordDrivenLowering.h"
 
+#include "Systolic/FrontendHandoff.h"
 #include "Systolic/MatmulTileLowering.h"
 #include "Systolic/NestRecordLowering.h"
 
@@ -41,13 +39,15 @@ struct RecordDriven : RecordDrivenOptions {
   ModuleOp theModule;
   /// The systolic.gemm index the next GEMM lowered through a plan gets: the caller's.
   int64_t &nextGemmIndex;
+  /// The front end's hand-off, or null: with it, a nest it does not accept is left.
+  const FrontendHandoff *handoff = nullptr;
 
   ModuleOp getOperation() const { return theModule; }
 
-  /// Stage 3 of docs/GENERALIZED_GEMM_SCOPE.md: the GEMM of a nest the recognizer found no
-  /// GEMM in, from its record (Systolic/NestRecordLowering.h). The alias gate, the
-  /// floating-point policy and the plan are the dense path's; the operands are views of their
-  /// memrefs by the record's formulas, or matrices gathered by the tables and C scattered back.
+  /// Stage 3 of docs/GENERALIZED_GEMM_SCOPE.md: the GEMM of a nest, from its record
+  /// (Systolic/NestRecordLowering.h). The alias gate, the floating-point policy and the plan
+  /// come first; the operands are views of their memrefs by the record's formulas, or matrices
+  /// gathered by the tables and C scattered back.
   LogicalResult lowerRecordDriven(const RecordDrivenGemm &g, const SystolicFleet &fleet,
                                   std::string &why, bool &hardError) {
     Operation *anchor = g.anchor;
@@ -268,8 +268,19 @@ struct RecordDriven : RecordDrivenOptions {
     const mlir::systolic::NestRecordFile *records = &file;
     for (Operation *loop : drivenNests) {
       std::string why;
-      FailureOr<mlir::systolic::RecordDrivenGemm> driven = mlir::systolic::analyzeRecordDrivenNest(
-          *records, bound, loop, indexWidth, recordTableBudget, allowScalarElementwise, why);
+      // The front end's verdict first, where there is a hand-off: it can only refuse.
+      FailureOr<mlir::systolic::RecordDrivenGemm> driven = failure();
+      const mlir::systolic::BoundNests::Nest *handed = handoff ? bound.find(loop) : nullptr;
+      std::string notHanded;
+      if (handed && !handoff->accepts(func::FuncOp(handed->function).getSymName(), handed->ordinal,
+                                      handed->binding ? StringRef(handed->binding->sha256) : StringRef(),
+                                      indexWidth, notHanded))
+        why = (llvm::Twine("nest ") + llvm::Twine(handed->ordinal) + " of " +
+               func::FuncOp(handed->function).getSymName() + ": " + notHanded)
+                  .str();
+      else
+        driven = mlir::systolic::analyzeRecordDrivenNest(*records, bound, loop, indexWidth, recordTableBudget,
+                                                         allowScalarElementwise, why);
       // A refusal is said where the research found a multiply-accumulate in the nest (its
       // record has a GEMM), or always with sayAll (report=true in the records mode); other
       // loops stay as they are, silently.
@@ -300,15 +311,6 @@ struct RecordDriven : RecordDrivenOptions {
 
 } // namespace
 
-LogicalResult mlir::systolic::lowerNestsFromRecords(ModuleOp module, const RecordDrivenOptions &options,
-                                                    const NestRecordFile &file, const BoundNests &bound,
-                                                    ArrayRef<Operation *> nests, const SystolicFleet &fleet,
-                                                    unsigned indexWidth, int64_t &nextGemmIndex,
-                                                    bool sayAll) {
-  return RecordDriven(module, options, nextGemmIndex)
-      .lowerDrivenNests(file, bound, nests, fleet, indexWidth, sayAll);
-}
-
 LogicalResult mlir::systolic::runLowerFromRecords(ModuleOp module, StringRef recordsPath,
                                                   const RecordDrivenOptions &options) {
   FailureOr<SystolicFleet> fleet = collectSystolicFleet(module);
@@ -319,6 +321,15 @@ LogicalResult mlir::systolic::runLowerFromRecords(ModuleOp module, StringRef rec
   if (failed(records)) {
     module.emitError() << "systolic-lower-from-records: nest-records: " << error;
     return failure();
+  }
+  std::optional<FrontendHandoff> handoff;
+  if (!options.handoffPath.empty()) {
+    FailureOr<FrontendHandoff> read = FrontendHandoff::load(options.handoffPath, error);
+    if (failed(read)) {
+      module.emitError() << "systolic-lower-from-records: handoff: " << error;
+      return failure();
+    }
+    handoff = std::move(*read);
   }
   const unsigned indexWidth =
       DataLayout(module).getTypeSizeInBits(IndexType::get(module.getContext())).getFixedValue();
@@ -332,6 +343,7 @@ LogicalResult mlir::systolic::runLowerFromRecords(ModuleOp module, StringRef rec
         nests.push_back(loop);
   });
   int64_t nextGemmIndex = nextSystolicGemmIndex(module);
-  return lowerNestsFromRecords(module, options, *records, bound, nests, *fleet, indexWidth, nextGemmIndex,
-                               /*sayAll=*/options.report);
+  RecordDriven lowering(module, options, nextGemmIndex);
+  lowering.handoff = handoff ? &*handoff : nullptr;
+  return lowering.lowerDrivenNests(*records, bound, nests, *fleet, indexWidth, /*sayAll=*/options.report);
 }

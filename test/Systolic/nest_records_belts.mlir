@@ -1,48 +1,54 @@
-// Stage 2 of docs/GENERALIZED_GEMM_SCOPE.md: the gate's checks on the shape of the nest, each
-// reached by a record that passes every check on the record itself. The production lowering
-// takes all seven nests below without records (batches, an assignment, a GEMM with K = 1 over
-// two loops, a loop of step 2, a coordinate written I = i + 1 or I = 2 i, a run-time offset);
-// a record of one box over three loops counted as written describes none of them.
+// The lowering's checks of a record against the shape of the nest in front of it
+// (Systolic/NestRecordLowering.h), each reached by a record that passes every check on the
+// record itself. Seven nests that are no plain box of three loops counted as written:
+// batches, an assignment, a GEMM with K = 1 over two loops, a loop of step 2, a coordinate
+// written I = i + 1 or I = 2 i, a run-time offset.
 //
-// What the research tool says of them (Inputs/nest_records_belts.json, written by
-// research/generalized-gemm/test/fuzz/nest_gate_records.py): five are not VERIFIED, and the
-// two it verifies have a coordinate that is no loop's counter, which the gate refuses: the
-// record's views are over the loops, the lowering's over the coordinates.
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_belts.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=HONEST
-// HONEST: remark: affine GEMM not lowered to systolic.matmul_tile: nest record: nest 0 of batched: the record's status is VERIFIED_NOT_MAPPED: the family has a batch coordinate (axis P), and batches are not mapped
-// HONEST: remark: affine GEMM not lowered to systolic.matmul_tile: nest record: nest 0 of assigned: the record's status is NO_GEMM
-// HONEST: remark: affine GEMM not lowered to systolic.matmul_tile: nest record: nest 0 of twoloops: the record's status is VERIFIED_NOT_MAPPED
-// HONEST: remark: affine GEMM not lowered to systolic.matmul_tile: nest record: nest 0 of stepped: the record's status is VERIFIED_NOT_MAPPED
-// HONEST: remark: affine GEMM not lowered to systolic.matmul_tile: nest record: nest 0 of offset: the GEMM's coordinate I is not the counter of one of its loops
-// HONEST: remark: affine GEMM not lowered to systolic.matmul_tile: nest record: nest 0 of doubled: the GEMM's coordinate I is not the counter of one of its loops
-// HONEST: remark: affine GEMM not lowered to systolic.matmul_tile: nest record: nest 0 of symbolic: the record's status is NOT_VERIFIED
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_belts.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=NONE
-// NONE-NOT: lowered as
+// The records as the recognizer wrote them (Inputs/nest_records_belts.json): three are lowered,
+// each as what its record says it is (the batches kept as a batch loop, the two coordinates
+// that are no loop's counter by the record's closed forms of the views), and four are left
+// because their record does not verify a GEMM.
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_belts.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=HONEST
+// HONEST: remark: GEMM 16x8x12 of nest 0 of batched lowered from its record as 5 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic){{.*}}batched: 2 batch iteration(s) of 1 batch loop(s)
+// HONEST: remark: GEMM not lowered from its record: nest 0 of assigned: the record's status is NO_GEMM
+// HONEST: remark: GEMM not lowered from its record: nest 0 of twoloops: the record's status is VERIFIED_NOT_MAPPED
+// HONEST: remark: GEMM not lowered from its record: nest 0 of stepped: the record's status is VERIFIED_NOT_MAPPED
+// HONEST: remark: GEMM 16x8x12 of nest 0 of offset lowered from its record as 5 exact region(s) (formulas:
+// HONEST: remark: GEMM 16x8x12 of nest 0 of doubled lowered from its record as 5 exact region(s) (formulas:
+// HONEST: remark: GEMM not lowered from its record: nest 0 of symbolic: the record's status is NOT_VERIFIED
+// HONEST-NOT: remark:
 //
 // Each nest's own record with @single's verified content in it (Inputs/edit_nest_records.py,
 // transplant-NAME): the nest's binding and its function's roots, so every check on the record
-// passes; the check on the nest's shape refuses, in its own words.
+// passes, and the record now says of the nest what is true of another: a box of three loops
+// counted as written. The lowering compares it with the nest itself and refuses, in its own
+// words; a record cannot make a nest what it is not.
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_belts.json transplant-batched > %t.batched.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.batched.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=BATCHED
-// BATCHED: remark: affine GEMM not lowered to systolic.matmul_tile: nest record: nest 0 of batched: the GEMM has batch loops, and a record of one box describes none
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.batched.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=BATCHED
+// BATCHED: remark: GEMM not lowered from its record: nest 0 of batched: the nest has more than three loops, and the record's GEMM is a box of three
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_belts.json transplant-assigned > %t.assigned.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.assigned.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ASSIGNED
-// ASSIGNED: remark: affine GEMM not lowered to systolic.matmul_tile: nest record: nest 0 of assigned: the GEMM is an assignment C = A * B, and a record describes an accumulation
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.assigned.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ASSIGNED
+// ASSIGNED: remark: GEMM not lowered from its record: nest 0 of assigned: the nest has 2 loops, and the record's GEMM is a box of three
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_belts.json transplant-twoloops > %t.twoloops.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.twoloops.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=TWOLOOPS
-// TWOLOOPS: remark: affine GEMM not lowered to systolic.matmul_tile: nest record: nest 0 of twoloops: the GEMM's nest has 2 loops, and a record of one box has 3
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.twoloops.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=TWOLOOPS
+// TWOLOOPS: remark: GEMM not lowered from its record: nest 0 of twoloops: the nest has 2 loops, and the record's GEMM is a box of three
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_belts.json transplant-stepped > %t.stepped.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.stepped.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=STEPPED
-// STEPPED: remark: affine GEMM not lowered to systolic.matmul_tile: nest record: nest 0 of stepped: a loop of the GEMM has no constant bounds or a step other than 1
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.stepped.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=STEPPED
+// STEPPED: remark: GEMM not lowered from its record: nest 0 of stepped: a loop of the nest has no constant bounds, a step other than 1, or results
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_belts.json transplant-offset > %t.offset.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.offset.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=OFFSET
-// OFFSET: remark: affine GEMM not lowered to systolic.matmul_tile: nest record: nest 0 of offset: the GEMM's coordinate I is not the counter of one of its loops
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.offset.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=OFFSET
+// OFFSET: remark: GEMM not lowered from its record: nest 0 of offset: dimension 0 of the record's view of A is not the nest's index: 1 * loop 0 + 1
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_belts.json transplant-doubled > %t.doubled.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.doubled.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=DOUBLED
-// DOUBLED: remark: affine GEMM not lowered to systolic.matmul_tile: nest record: nest 0 of doubled: the GEMM's coordinate I is not the counter of one of its loops
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.doubled.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=DOUBLED
+// DOUBLED: remark: GEMM not lowered from its record: nest 0 of doubled: dimension 0 of the record's view of A is not the nest's index: 2 * loop 0 + 0
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_belts.json transplant-symbolic > %t.symbolic.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.symbolic.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SYMBOLIC
-// SYMBOLIC: remark: affine GEMM not lowered to systolic.matmul_tile: nest record: nest 0 of symbolic: the lowering's view of A is not one role per dimension of a rank-2 array with no run-time offset, which a record compares with
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.symbolic.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SYMBOLIC
+// SYMBOLIC: remark: GEMM not lowered from its record: nest 0 of symbolic: the nest reads A at an index the lowering cannot read as an affine form of its loops
+// With every transplanted record, no tile is made of the nest it was put on.
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.symbolic.json" | FileCheck %s --check-prefix=NOTILE
+// NOTILE-LABEL: func.func @symbolic
+// NOTILE-NOT: systolic.matmul_tile
+// NOTILE: return
 // Two batches of C += A B.
 func.func @batched(%a: memref<2x16x12xf32>, %b: memref<2x12x8xf32>, %c: memref<2x16x8xf32> {llvm.noalias}) {
   affine.for %p = 0 to 2 {

@@ -1,9 +1,7 @@
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_carried.json record-driven=true report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_carried.json record-driven=true" | FileCheck %s --check-prefix=TILES
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_carried.json record-driven=true" --lower-systolic-matmul-tile-to-fpga=async=true | FileCheck %s --check-prefix=ASYNC
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_carried_searchless.json record-driven=true report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SEARCHLESS
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_carried.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=STAGE2 --allow-empty
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="report=true" | FileCheck %s --check-prefix=OFFIR --implicit-check-not=systolic.matmul_tile
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_carried.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_carried.json" | FileCheck %s --check-prefix=TILES
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_carried.json" --lower-systolic-matmul-tile-to-fpga=async=true | FileCheck %s --check-prefix=ASYNC
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_carried_searchless.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SEARCHLESS
 // GEMMs whose subscripts their loops carry, lowered from their records (stage 3 of
 // docs/GENERALIZED_GEMM_SCOPE.md; docs/GENERALIZED_GEMM_STATEMENT_BV.md, Section 14.9). A
 // subscript here is no arithmetic of a counter: an scf.for (iter_args) or a counting scf.while
@@ -23,7 +21,7 @@
 // original program's; the five after them are read here only. nest_records_carried_refusals.mlir
 // has the refusals.
 // Nest by nest in program order. One nest stays as written: @car_strict, by the floating-point
-// policy. Nothing is lowered by the production recognizer here.
+// policy.
 //
 // A level of the record that is a loop's counter plus a constant. Of @car_plain, the control
 // that carries nothing (its subscript is k + 2 by arith), of @offset_while_second and of
@@ -162,14 +160,14 @@
 // further on (K + 3), and one of @offset_while whose view of A steps by 2, are refused with the
 // form the lowering read from the nest.
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_carried.json k-offset@offset_iter > %t.offset.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.offset.json record-driven=true" 2>&1 | FileCheck %s --check-prefix=OFFSET
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.offset.json" 2>&1 | FileCheck %s --check-prefix=OFFSET
 // OFFSET: remark: GEMM not lowered from its record: nest 0 of offset_iter: dimension 1 of the record's view of A is not the nest's index: 1 * loop 2 + 2
 // OFFSET-LABEL: func.func @offset_iter(
 // OFFSET-NOT: systolic.matmul_tile
 // OFFSET: iter_args
 // OFFSET-LABEL: func.func @offset_while(
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_carried.json k-step@offset_while > %t.step.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.step.json record-driven=true" 2>&1 | FileCheck %s --check-prefix=STEP
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.step.json" 2>&1 | FileCheck %s --check-prefix=STEP
 // STEP: remark: GEMM not lowered from its record: nest 0 of offset_while: dimension 1 of the record's view of A is not the nest's index: 1 * loop 2 + 2
 // STEP-LABEL: func.func @offset_while(
 // STEP-NOT: systolic.matmul_tile
@@ -182,14 +180,14 @@
 // nest. The record of @offset_iter with its K level named 3 further on and its views of A and B
 // 3 less says the same nest otherwise: lowered, to the same tiles.
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_carried.json k-level-shift@car_plain > %t.levelshift.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.levelshift.json record-driven=true" 2>&1 | FileCheck %s --check-prefix=LEVELSHIFT
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.levelshift.json" 2>&1 | FileCheck %s --check-prefix=LEVELSHIFT
 // LEVELSHIFT: remark: GEMM not lowered from its record: nest 0 of car_plain: dimension 1 of the record's view of A is not the nest's index: 1 * loop 2 + 2
 // LEVELSHIFT-LABEL: func.func @car_plain(
 // LEVELSHIFT-NOT: systolic.matmul_tile
 // LEVELSHIFT: scf.for
 // LEVELSHIFT-LABEL: func.func @car_mixed(
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_carried.json k-level-rename@offset_iter > %t.rename.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.rename.json record-driven=true report=true" 2>&1 | FileCheck %s --check-prefix=RENAME
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.rename.json report=true" 2>&1 | FileCheck %s --check-prefix=RENAME
 // RENAME: remark: GEMM 16x8x12 of nest 0 of offset_iter lowered from its record as 5 exact region(s) (formulas:
 // RENAME-LABEL: func.func @offset_iter(
 // RENAME: memref.subview %arg0[0, 2] [16, 12] [1, 1]
@@ -201,7 +199,7 @@
 // @offset_while and @offset_while_second start at 3. The start is a constant the binding reads, so the records are of
 // another version of those nests; the other nests are lowered as before.
 // RUN: sed -e 's/%c2 = arith.constant 2 : index/%c2 = arith.constant 3 : index/' %s > %t.stale.mlir
-// RUN: systolic-opt %t.stale.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_carried.json record-driven=true" 2>&1 | FileCheck %s --check-prefix=STALE
+// RUN: systolic-opt %t.stale.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_carried.json" 2>&1 | FileCheck %s --check-prefix=STALE
 // STALE: remark: GEMM not lowered from its record: nest 0 of offset_iter: the record's binding is not this nest's: the record is about another version of the nest, or another nest
 // STALE: remark: GEMM not lowered from its record: nest 0 of offset_while: the record's binding is not this nest's: the record is about another version of the nest, or another nest
 // STALE: remark: GEMM not lowered from its record: nest 0 of offset_while_second: the record's binding is not this nest's: the record is about another version of the nest, or another nest
@@ -216,13 +214,6 @@
 // STALE-LABEL: func.func @down(
 // STALE-COUNT-5: systolic.matmul_tile
 //
-// Stage 2 alone says nothing of these nests (the production recognizer finds no GEMM in them),
-// and without records the module is as written.
-// STAGE2-NOT: remark:
-// OFFIR-LABEL: func.func @car_iter(
-// OFFIR: iter_args
-// OFFIR-LABEL: func.func @offset_while(
-// OFFIR: scf.while
 
 func.func @car_iter(%a: memref<16x15xf32>, %b: memref<15x8xf32>, %c: memref<16x8xf32> {llvm.noalias}) {
   %ilo0 = arith.constant 0 : index

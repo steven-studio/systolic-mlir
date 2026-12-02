@@ -5,8 +5,7 @@ programs run, and every result is compared with the original.
 
 The nests are written as a programmer writes them with scf.for: memref.load and memref.store,
 the loops' bounds and steps arith.constant values, defined before the nest or in the body of
-the loop around. The production recognizer reads affine loops only, so it finds no GEMM in
-them; with --affine-matmul-to-systolic="nest-records=FILE record-driven=true" the pass
+the loop around. With --systolic-lower-from-records="nest-records=FILE" the backend's pass
 lowers them from their records (Systolic/NestRecordLowering.h): by the record's closed forms
 of the views where it has them (formulas), by tables of the nest's own addresses over its
 static domain where it has none (tables: gather, tiles, scatter). The first three functions
@@ -17,18 +16,17 @@ The machinery is nest_e2e.py's (the programs printed from specs, the C driver an
 reference in plain C, the numeric contract, the call order, the invocation counts). For each
 variant of records and options:
 
-  driven        the research tool's records, every pair of roots authorized; record-driven
-  records       the same records without record-driven: stage 2 alone
-  off           no records: the pass as it is without the option, the original program
-  stale         the records, record-driven, and a program whose first nest changed since
-  unauthorized  records made with no pair authorized: nothing verified; record-driven
+  driven        the research tool's records, every pair of roots authorized
+  stale         the records, and a program whose first nest changed since
+  unauthorized  records made with no pair authorized: nothing verified, nothing lowered,
+                the original program
 
 the module is lowered (synchronously and asynchronously, to LLVM, to an object), linked with a
 C driver and the software runtime model, run, and every function's arrays compared with the
 reference: the nests lowered from their records ran on the runtime (the remarks' regions are
 the invocations counted), the others on the host; results by each nest's numeric contract.
-The variant with no records runs the original scf.for program, so each lowered result is
-compared with the reference the original program meets too.
+The variant in which nothing is verified runs the original scf.for program, so each lowered
+result is compared with the reference the original program meets too.
 """
 import argparse
 from collections import Counter
@@ -48,8 +46,7 @@ FUNCTIONS = [
     # scf.for, the counters as indices, the bounds before the nest: formulas.
     {"name": "scf_gemm", "element": "f32", "arrays": ABC,
      "statements": [e2e.product("c", "a", "b", BOX, **SCF)]},
-    # The same GEMM with affine.for and affine.load (the production recognizer and stage 2),
-    # and with affine.for and memref.load (stage 3).
+    # The same GEMM with affine.for and affine.load, and with affine.for and memref.load.
     {"name": "scf_twin_affine", "element": "f32", "arrays": ABC,
      "statements": [e2e.product("c", "a", "b", BOX)]},
     {"name": "scf_twin_memref", "element": "f32", "arrays": ABC,
@@ -144,12 +141,10 @@ def main():
         driven = (affine | memref) - strict
         plan = [
             # name, specs, records, option, lowered, lowered by tables
-            ("driven", specs, work / "records.json", " record-driven=true", driven, TABLED),
-            ("records", specs, work / "records.json", "", affine, set()),
-            ("off", specs, None, "", affine, set()),
-            ("stale", functions(stale=True), work / "records.json", " record-driven=true",
+            ("driven", specs, work / "records.json", "", driven, TABLED),
+            ("stale", functions(stale=True), work / "records.json", "",
              driven - {("scf_gemm", 0)}, TABLED),
-            ("unauthorized", specs, work / "unauthorized.json", " record-driven=true", set(), set()),
+            ("unauthorized", specs, work / "unauthorized.json", "", set(), set()),
         ]
         for name, source, records_path, option, expected, expected_tabled in plan:
             try:

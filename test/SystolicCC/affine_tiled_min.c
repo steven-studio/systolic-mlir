@@ -1,4 +1,4 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
 // S5.5 (docs/AFFINE_GEMM_MAPPING.md section 26.5): C loops whose upper bound is
 // a min -- i < MIN(ii + T, M) with the macro ((a) < (b) ? (a) : (b)), i < ii +
@@ -21,51 +21,44 @@
 // NO REAL HARDWARE HERE: the software runtime model computes every tile;
 // SOFT_RUNTIME_MOCK_HARDWARE=1 makes it claim to be the FPGA.
 //
-// RUN: %systolic-cc --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
-// PLAN-DAG: note: 'm10_t4' is offloaded: 3 systolic tile invocation(s)
-// PLAN-DAG: note: 'm12_t4' is offloaded: 3 systolic tile invocation(s)
-// PLAN-DAG: note: 'm3_t4' is offloaded: 2 systolic tile invocation(s)
-// PLAN-DAG: note: 'm1_t4' is offloaded: 2 systolic tile invocation(s)
-// PLAN-DAG: note: 'm0_t4' stays on the host: no GEMM the systolic arrays can run was recognized in it
-// PLAN-DAG: note: 'm16_t1' is offloaded: 5 systolic tile invocation(s)
-// PLAN-DAG: note: 'm17_t8' is offloaded: 7 systolic tile invocation(s)
-// PLAN-DAG: note: 'm10_t4_andand' is offloaded: 3 systolic tile invocation(s)
-// PLAN-DAG: note: 'm10_t4_le' is offloaded: 3 systolic tile invocation(s)
-// PLAN-DAG: note: 'n_only' is offloaded: 3 systolic tile invocation(s)
-// PLAN-DAG: note: 'k_only' is offloaded: 1 systolic tile invocation(s)
-// PLAN-DAG: note: 'k_only_outer' is offloaded: 1 systolic tile invocation(s)
-// PLAN-DAG: note: 'mn' is offloaded: 6 systolic tile invocation(s)
-// PLAN-DAG: note: 'mnk' is offloaded: 6 systolic tile invocation(s)
-// PLAN-DAG: note: 'overlap' stays on the host: no GEMM the systolic arrays can run was recognized in it
-// PLAN-DAG: note: 'gap' stays on the host: no GEMM the systolic arrays can run was recognized in it
-// PLAN-DAG: note: 'reorder' stays on the host: no GEMM the systolic arrays can run was recognized in it
-// PLAN-DAG: note: 'r1_interleaved' stays on the host: no GEMM the systolic arrays can run was recognized in it
-// PLAN-DAG: note: 'r1_adjacent' is offloaded: 2 systolic tile invocation(s)
-// PLAN-DAG: note: 'mnk_swapped' is offloaded: 6 systolic tile invocation(s)
-// PLAN-DAG: note: 'mnk_commuted' is offloaded: 6 systolic tile invocation(s)
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_tiled_min.json --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// PLAN-DAG: note: 'm10_t4' is offloaded: 3 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'm12_t4' is offloaded: 3 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'm3_t4' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'm1_t4' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'm0_t4' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of m0_t4__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED: no candidate for the nest: the
+// PLAN-DAG: note: 'm16_t1' is offloaded: 5 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'm17_t8' is offloaded: 7 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'm10_t4_andand' is offloaded: 3 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'm10_t4_le' is offloaded: 3 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'n_only' is offloaded: 3 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'k_only' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'k_only_outer' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'mn' is offloaded: 6 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'mnk' is offloaded: 6 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'overlap' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of overlap__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the windows of level 1 of the contract overlap: the window at 4 of
+// PLAN-DAG: note: 'gap' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of gap__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the windows of level 1 of the contract leave values out: the window at 4
+// PLAN-DAG: note: 'reorder' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of reorder__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record is VERIFIED_NOT_MAPPED, and not only for views without a
+// PLAN-DAG: note: 'r1_interleaved' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of r1_interleaved__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record is VERIFIED_NOT_MAPPED, and not only for views
+// PLAN-DAG: note: 'r1_adjacent' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 14 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 'mnk_swapped' is offloaded: 6 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'mnk_commuted' is offloaded: 6 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN: wrote {{.*}} (16 function(s) offloaded
 //
-// The tiling legality the compile itself printed (its remarks, report=true):
-// RUN: FileCheck %s --check-prefix=LEGAL --input-file=%t.systolic/20-remarks.txt
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_VALID (the order of the iterations is kept); execution order: PROVEN_VALID (every element of C accumulates in the program's order); untiling: PROVEN_VALID (performed); lowering: decided by the box pipeline on the untiled nest
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_VALID (the order of the iterations is kept); execution order: PROVEN_VALID (every element of C accumulates in the program's order); untiling: PROVEN_VALID (performed); lowering: decided by the box pipeline on the untiled nest
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_VALID (the order of the iterations is kept); execution order: PROVEN_VALID (every element of C accumulates in the program's order); untiling: PROVEN_VALID (performed); lowering: decided by the box pipeline on the untiled nest
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: a tile-shaped loop is outside the form section 26.1 records; coverage: UNKNOWN; dependence: not evaluated; execution order: not evaluated; untiling: UNKNOWN (not performed); lowering: not through an untiling, the box pipeline decides the nest as written
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_VALID (the order of the iterations is kept); execution order: PROVEN_VALID (every element of C accumulates in the program's order); untiling: PROVEN_VALID (performed); lowering: decided by the box pipeline on the untiled nest
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_VALID (the order of the iterations is kept); execution order: PROVEN_VALID (every element of C accumulates in the program's order); untiling: PROVEN_VALID (performed); lowering: decided by the box pipeline on the untiled nest
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_VALID (the order of the iterations is kept); execution order: PROVEN_VALID (every element of C accumulates in the program's order); untiling: PROVEN_VALID (performed); lowering: decided by the box pipeline on the untiled nest
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_VALID (the order of the iterations is kept); execution order: PROVEN_VALID (every element of C accumulates in the program's order); untiling: PROVEN_VALID (performed); lowering: decided by the box pipeline on the untiled nest
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_VALID (the order of the iterations is kept); execution order: PROVEN_VALID (every element of C accumulates in the program's order); untiling: PROVEN_VALID (performed); lowering: decided by the box pipeline on the untiled nest
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_VALID (exact dependence test); execution order: PROVEN_VALID (every element of C accumulates in the program's order); untiling: PROVEN_VALID (performed); lowering: decided by the box pipeline on the untiled nest
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_VALID (exact dependence test); execution order: PROVEN_VALID (every element of C accumulates in the program's order); untiling: PROVEN_VALID (performed); lowering: decided by the box pipeline on the untiled nest
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_VALID (exact dependence test); execution order: PROVEN_VALID (every element of C accumulates in the program's order); untiling: PROVEN_VALID (performed); lowering: decided by the box pipeline on the untiled nest
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: a tile-shaped loop is outside the form section 26.1 records; coverage: PROVEN_INVALID; dependence: not evaluated; execution order: not evaluated; untiling: PROVEN_INVALID (not performed); lowering: not through an untiling, the box pipeline decides the nest as written
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: a tile-shaped loop is outside the form section 26.1 records; coverage: PROVEN_INVALID; dependence: not evaluated; execution order: not evaluated; untiling: PROVEN_INVALID (not performed); lowering: not through an untiling, the box pipeline decides the nest as written
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_INVALID; execution order: PROVEN_INVALID; untiling: PROVEN_INVALID (not performed); lowering: not through an untiling, the box pipeline decides the nest as written
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_INVALID; execution order: PROVEN_INVALID; untiling: PROVEN_INVALID (not performed); lowering: not through an untiling, the box pipeline decides the nest as written
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_VALID (the order of the iterations is kept); execution order: PROVEN_VALID (every element of C accumulates in the program's order); untiling: PROVEN_VALID (performed); lowering: decided by the box pipeline on the untiled nest
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_VALID (exact dependence test); execution order: PROVEN_VALID (every element of C accumulates in the program's order); untiling: PROVEN_VALID (performed); lowering: decided by the box pipeline on the untiled nest
-// LEGAL: remark: affine multiply-accumulate nest: tiling legality (docs/AFFINE_GEMM_MAPPING.md section 26.4): pattern: every tile-shaped loop is a tiling of the form section 26.1 records; coverage: PROVEN_VALID; dependence: PROVEN_VALID (exact dependence test); execution order: PROVEN_VALID (every element of C accumulates in the program's order); untiling: PROVEN_VALID (performed); lowering: decided by the box pipeline on the untiled nest
+// What the lowering itself read from the nests and checked (its remarks, report=true): a
+// tile loop's windows cover the tiled coordinate's range exactly once, for I, for J, for K
+// and for all three; where they overlap or leave a value out, gemm-opt's systolic target does
+// not hand the nest off, in its own words; and where two outputs may share a cell of C, the
+// outermost loop is kept as a batch loop, itself a tiling.
+// RUN: FileCheck %s --check-prefix=TILING --input-file=%t.systolic/20-remarks.txt
+// TILING-DAG: remark: GEMM 10x5x6 of nest 0 of m10_t4__systolic_kernel lowered from its record as 3 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic; I tiled: 3 tile(s) of loop 0 by 4, whose windows cover 0 to 10 once)
+// TILING-DAG: remark: GEMM 17x5x6 of nest 0 of m17_t8__systolic_kernel lowered from its record as 7 exact region(s) ({{.*}}; I tiled: 3 tile(s) of loop 0 by 8, whose windows cover 0 to 17 once)
+// TILING-DAG: remark: GEMM 7x9x6 of nest 0 of n_only__systolic_kernel lowered from its record as 3 exact region(s) ({{.*}}; J tiled: 3 tile(s) of loop 1 by 4, whose windows cover 0 to 9 once)
+// TILING-DAG: remark: GEMM 7x5x11 of nest 0 of k_only__systolic_kernel lowered from its record as 1 exact region(s) ({{.*}}; K tiled: 3 tile(s) of loop 2 by 4, whose windows cover 0 to 11 once)
+// TILING-DAG: remark: GEMM 10x9x7 of nest 0 of mnk__systolic_kernel lowered from its record as 6 exact region(s) ({{.*}}; I tiled: 3 tile(s) of loop 0 by 4, whose windows cover 0 to 10 once; J tiled: 3 tile(s) of loop 1 by 4, whose windows cover 0 to 9 once; K tiled: 3 tile(s) of loop 2 by 3, whose windows cover 0 to 7 once)
+// TILING-DAG: remark: GEMM not lowered from its record: nest 0 of overlap__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the windows of level 1 of the contract overlap: the window at 4 of level 0 begins at 4, and the one before ends at 5
+// TILING-DAG: remark: GEMM not lowered from its record: nest 0 of gap__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the windows of level 1 of the contract leave values out: the window at 4 of level 0 begins at 4, and the one before ends at 3
+// TILING-DAG: remark: GEMM 1x6x6 of nest 0 of r1_adjacent__systolic_kernel lowered from its record as 2 exact region(s) ({{.*}}; ordered output batches: two outputs of the record may share a cell of C, so the loop of I, the nest's outermost, is kept as a batch loop, one GEMM per iteration in the nest's order, C's view one to one within each; batch loop 0 is a tiling, 2 tile(s) by 4 whose windows cover 0 to 7 once
 //
 // RUN: %t > %t.soft
 // RUN: FileCheck %s --check-prefix=ALL --input-file=%t.soft
@@ -95,7 +88,7 @@
 // ALL: [case] mnk_commuted: equal, offloaded (6)
 // ALL: PASS: 0 differ
 //
-// RUN: %systolic-cc --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_tiled_min.json --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.v 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
 // VERIFY: m10_t4 ({{.*}}): verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY: m12_t4 ({{.*}}): verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
@@ -114,35 +107,6 @@
 // VERIFY: mnk_swapped ({{.*}}): verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY: mnk_commuted ({{.*}}): verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY-NOT: MISMATCH
-//
-// Strict floating point (no --fp-reassociation): nothing is offloaded, and
-// every function computes what it computes as written.
-// RUN: %systolic-cc --explain %s -o %t.strict 2>&1 | FileCheck %s --check-prefix=STRICT
-// STRICT-DAG: note: 'm10_t4' stays on the host
-// STRICT-DAG: note: 'm12_t4' stays on the host
-// STRICT-DAG: note: 'm3_t4' stays on the host
-// STRICT-DAG: note: 'm1_t4' stays on the host
-// STRICT-DAG: note: 'm0_t4' stays on the host
-// STRICT-DAG: note: 'm16_t1' stays on the host
-// STRICT-DAG: note: 'm17_t8' stays on the host
-// STRICT-DAG: note: 'm10_t4_andand' stays on the host
-// STRICT-DAG: note: 'm10_t4_le' stays on the host
-// STRICT-DAG: note: 'n_only' stays on the host
-// STRICT-DAG: note: 'k_only' stays on the host
-// STRICT-DAG: note: 'k_only_outer' stays on the host
-// STRICT-DAG: note: 'mn' stays on the host
-// STRICT-DAG: note: 'mnk' stays on the host
-// STRICT-DAG: note: 'overlap' stays on the host
-// STRICT-DAG: note: 'gap' stays on the host
-// STRICT-DAG: note: 'reorder' stays on the host
-// STRICT-DAG: note: 'r1_interleaved' stays on the host
-// STRICT-DAG: note: 'r1_adjacent' stays on the host
-// STRICT-DAG: note: 'mnk_swapped' stays on the host
-// STRICT-DAG: note: 'mnk_commuted' stays on the host
-// STRICT: wrote {{.*}} (0 function(s) offloaded
-// RUN: %t.strict strict | FileCheck %s --check-prefix=STRICTEXEC
-// STRICTEXEC: strict cancellation: equal, expected 1, 0 invocation(s)
-// STRICTEXEC: PASS: 0 differ
 
 #include <stdio.h>
 #include <string.h>

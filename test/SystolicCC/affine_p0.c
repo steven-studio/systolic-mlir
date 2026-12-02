@@ -1,4 +1,6 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
+//
+// The records are Inputs/affine_p0.json, as gemm-opt writes them of this file (Inputs/README.md).
 //
 // P0 views end to end (docs/AFFINE_GEMM_MAPPING.md sections 5, 6): kernels
 // whose operands run backwards (negative strides), are stored transposed,
@@ -24,31 +26,28 @@
 // NO REAL HARDWARE HERE: the software runtime model computes every tile;
 // SOFT_RUNTIME_MOCK_HARDWARE=1 makes it claim to be the FPGA.
 //
-// With the reassociation permission every kernel is offloaded:
-// RUN: %systolic-cc --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
-// PLAN-COUNT-13: note: '{{[a-z0-9_]+}}' is offloaded:
-// PLAN: wrote {{.*}} (13 function(s) offloaded
+// With the reassociation permission every kernel but one is offloaded. const_row's record
+// is VERIFIED_NOT_MAPPED over a domain that is no box, which gemm-opt's systolic target does
+// not hand off: it stays on the host, and is right there.
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_p0.json --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// PLAN-COUNT-9: note: '{{[a-z0-9_]+}}' is offloaded:
+// PLAN: note: 'const_row' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of const_row__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record is VERIFIED_NOT_MAPPED
+// PLAN-COUNT-3: note: '{{[a-z0-9_]+}}' is offloaded:
+// PLAN: wrote {{.*}} (12 function(s) offloaded
 // RUN: %t > %t.soft
 // RUN: FileCheck %s --check-prefix=ALL --input-file=%t.soft
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t > %t.mock
 // RUN: FileCheck %s --check-prefix=ALL --input-file=%t.mock
-// ALL-COUNT-13: [case] {{[a-z0-9_]+}}: equal to the reference, offloaded
+// ALL-COUNT-9: [case] {{[a-z0-9_]+}}: equal to the reference, offloaded
+// ALL: [case] const_row: equal to the reference, on the host
+// ALL-COUNT-3: [case] {{[a-z0-9_]+}}: equal to the reference, offloaded
 // ALL: PASS: 0 case(s) differ
 //
 // Every offloaded call also against the function as written, on the CPU:
-// RUN: %systolic-cc --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_p0.json --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.v 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
-// VERIFY-COUNT-13: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
+// VERIFY-COUNT-12: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY-NOT: MISMATCH
-//
-// Without it (the default: the C program does not permit reassociating its
-// sums, section 6) nothing is offloaded, every result is the loop's own:
-// RUN: %systolic-cc --explain %s -o %t.strict 2>&1 | FileCheck %s --check-prefix=STRICT
-// STRICT-COUNT-13: note: '{{[a-z0-9_]+}}' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums (--fp-reassociation) (line {{[0-9]+}}: floating-point reassociation is not permitted
-// STRICT: wrote {{.*}} (0 function(s) offloaded
-// RUN: %t.strict | FileCheck %s --check-prefix=HOST
-// HOST-COUNT-13: [case] {{[a-z0-9_]+}}: equal to the reference, on the host
-// HOST: PASS: 0 case(s) differ
 
 #include <stdio.h>
 #include <string.h>

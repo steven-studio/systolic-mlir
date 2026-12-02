@@ -11,7 +11,7 @@
 // (nest_records_scf.mlir has the scf.for cases), and an explicit view that runs backwards
 // along I, which was refused until a coordinate could be counted the other way
 // (lower_from_records_once.mlir; test/SystolicCC/records_only_reversed.c runs such nests).
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_driven_refusals.json record-driven=true report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=HONEST
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_driven_refusals.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=HONEST
 // HONEST: remark: GEMM not lowered from its record: nest 0 of noalias_missing: A may overlap C; declare the arguments llvm.noalias (C restrict) or pass assume-no-alias
 // HONEST: remark: GEMM not lowered from its record: nest 0 of stepped: the record's status is VERIFIED_NOT_MAPPED
 // HONEST: remark: GEMM 16x8x12 of nest 0 of scf lowered from its record as 5 exact region(s) (formulas:
@@ -22,181 +22,181 @@
 // A record with @formulas' verified content on the nest's own binding (transplant): every
 // check on the record passes, and a check on the nest refuses.
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-scf %S/Inputs/nest_records_driven.json formulas > %t.scf.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.scf.0.json record-driven=true report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SCF
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.scf.0.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SCF
 // SCF: remark: GEMM 16x8x12 of nest 0 of scf lowered from its record as 5 exact region(s) (formulas:
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-stepped %S/Inputs/nest_records_driven.json formulas > %t.step.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.step.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=STEP
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.step.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=STEP
 // STEP: remark: GEMM not lowered from its record: nest 0 of stepped: a loop of the nest has no constant bounds, a step other than 1, or results
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-not_perfect %S/Inputs/nest_records_driven.json formulas > %t.perfect.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.perfect.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=PERFECT
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.perfect.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=PERFECT
 // PERFECT: remark: GEMM not lowered from its record: nest 0 of not_perfect: the nest is no perfect band: a loop's body holds more than the next loop
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-two_loops %S/Inputs/nest_records_driven.json formulas > %t.twoloops.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.twoloops.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=TWOLOOPS
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.twoloops.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=TWOLOOPS
 // TWOLOOPS: remark: GEMM not lowered from its record: nest 0 of two_loops: the nest has 2 loops, and the record's GEMM is a box of three
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-extra_store %S/Inputs/nest_records_driven.json formulas > %t.extrastore.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.extrastore.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=EXTRASTORE
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.extrastore.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=EXTRASTORE
 // EXTRASTORE: remark: GEMM not lowered from its record: nest 0 of extra_store: the loop body is not one multiply-accumulate: 3 loads, 2 stores, 1 multiplications, 1 additions
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-negated %S/Inputs/nest_records_driven.json formulas > %t.negated.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.negated.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=NEGATED
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.negated.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=NEGATED
 // NEGATED: remark: GEMM not lowered from its record: nest 0 of negated: the loop body holds arith.negf, and the record's lowering takes one multiply-accumulate and index arithmetic
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-not_its_cell %S/Inputs/nest_records_driven.json formulas > %t.cell.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.cell.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=CELL
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.cell.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=CELL
 // CELL: remark: GEMM not lowered from its record: nest 0 of not_its_cell: the update does not read the cell of C it writes
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-permuted_formulas %S/Inputs/nest_records_driven.json formulas > %t.noform.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.noform.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=NOFORM
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.noform.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=NOFORM
 // NOFORM: remark: GEMM not lowered from its record: nest 0 of permuted_formulas: the nest reads A at an index the lowering cannot read as an affine form of its loops
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-oob_formulas %S/Inputs/nest_records_driven.json formulas > %t.bounds.0.json
 // RUN: %python %S/Inputs/edit_nest_records.py %t.bounds.0.json view@oob_formulas > %t.bounds.1.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.bounds.1.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=BOUNDS
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.bounds.1.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=BOUNDS
 // BOUNDS: remark: GEMM not lowered from its record: nest 0 of oob_formulas: A is read out of bounds along dimension 0
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-not_a_role %S/Inputs/nest_records_driven.json formulas > %t.role.0.json
 // RUN: %python %S/Inputs/edit_nest_records.py %t.role.0.json a-reads-j@not_a_role > %t.role.1.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.role.1.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ROLE
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.role.1.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ROLE
 // ROLE: remark: GEMM not lowered from its record: nest 0 of not_a_role: dimension 1 of A reads the loop of a coordinate that is none of its roles
 // A record with @tables_flat's content: the tables' checks.
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-memory_index %S/Inputs/nest_records_driven.json tables_flat > %t.memory.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.memory.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=MEMORY
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.memory.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=MEMORY
 // MEMORY: remark: GEMM not lowered from its record: nest 0 of memory_index: the loop body is not one multiply-accumulate: 4 loads, 1 stores, 1 multiplications, 1 additions
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-argument_index %S/Inputs/nest_records_driven.json tables_flat > %t.argument.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.argument.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ARGUMENT
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.argument.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ARGUMENT
 // ARGUMENT: remark: GEMM not lowered from its record: nest 0 of argument_index: the address of A depends on a value that is no counter of the band's loops (an argument of the function: known only at run time)
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-a_reads_j %S/Inputs/nest_records_driven.json tables_flat > %t.depends.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.depends.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=DEPENDS
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.depends.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=DEPENDS
 // DEPENDS: remark: GEMM not lowered from its record: nest 0 of a_reads_j: the address of A depends on J, the coordinate it does not read (iteration (0, 1, 0))
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-oob_tables %S/Inputs/nest_records_driven.json tables_flat > %t.outside.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.outside.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=OUTSIDE
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.outside.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=OUTSIDE
 // OUTSIDE: remark: GEMM not lowered from its record: nest 0 of oob_tables: A is read or written out of bounds along dimension 0 at the iteration (15, 0, 0)
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-divides_by_zero %S/Inputs/nest_records_driven.json tables_flat > %t.zero.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.zero.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ZERO
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.zero.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ZERO
 // ZERO: remark: GEMM not lowered from its record: nest 0 of divides_by_zero: the address arithmetic fails at the iteration (0, 0, 0): arith.divsi overflows, divides by zero or shifts too far
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-not_its_cell %S/Inputs/nest_records_driven.json tables_flat > %t.tablecell.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.tablecell.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=TABLECELL
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.tablecell.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=TABLECELL
 // TABLECELL: remark: GEMM not lowered from its record: nest 0 of not_its_cell: the update does not read the cell of C it writes, at the iteration (0, 0, 0)
 // The research's records with one of the research's own refusals taken away.
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json unmapped-only@c_conflict > %t.conflict.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.conflict.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=CONFLICT
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.conflict.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=CONFLICT
 // CONFLICT: remark: GEMM not lowered from its record: nest 0 of c_conflict: two cells (I, J) of C, (0, 0) and (8, 0), share the address 0
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json verify@c_overlap > %t.overlap.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.overlap.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=OVERLAP
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.overlap.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=OVERLAP
 // OVERLAP: remark: GEMM not lowered from its record: nest 0 of c_overlap: two cells of C share an address: the view of C is not one to one
 // @formulas' record with one field edited.
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json view@formulas > %t.view.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.view.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=VIEW
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.view.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=VIEW
 // VIEW: remark: GEMM not lowered from its record: nest 0 of formulas: dimension 0 of the record's view of A is not the nest's index: 1 * loop 0 + 0
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json level@formulas > %t.level.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.level.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=LEVEL
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.level.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=LEVEL
 // LEVEL: remark: GEMM not lowered from its record: nest 0 of formulas: level 0 of the record is not loop 0 of the nest: axis, direction or bounds differ
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json axes@formulas > %t.axes.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.axes.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=AXES
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.axes.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=AXES
 // AXES: remark: GEMM not lowered from its record: nest 0 of formulas: the record's axis I is not on level 0
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json extent@formulas > %t.extent.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.extent.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=EXTENT
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.extent.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=EXTENT
 // EXTENT: remark: GEMM not lowered from its record: nest 0 of formulas: the record's M is 15 and the loop of I runs 16 times
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json batch-axis@formulas > %t.batch.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.batch.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=BATCH
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.batch.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=BATCH
 // BATCH: remark: GEMM not lowered from its record: nest 0 of formulas: the record has a batch axis, which the record's lowering does not map
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json extra-level@formulas > %t.extralevel.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.extralevel.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=EXTRALEVEL
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.extralevel.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=EXTRALEVEL
 // EXTRALEVEL: remark: GEMM not lowered from its record: nest 0 of formulas: the record has 4 levels, and the band 3 loops
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json element@formulas > %t.element.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.element.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ELEMENT
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.element.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ELEMENT
 // ELEMENT: remark: GEMM not lowered from its record: nest 0 of formulas: the record's element type is f64 and the nest's is f32
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json reduction@formulas > %t.reduction.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.reduction.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REDUCTION
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.reduction.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REDUCTION
 // REDUCTION: remark: GEMM not lowered from its record: nest 0 of formulas: the record's update is not one site of fadd over fmul
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json accumulator@formulas > %t.accumulator.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.accumulator.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ACCUMULATOR
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.accumulator.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ACCUMULATOR
 // ACCUMULATOR: remark: GEMM not lowered from its record: nest 0 of formulas: the record's addition takes the accumulator on the other side
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json flags@formulas > %t.flags.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.flags.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=FLAGS
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.flags.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=FLAGS
 // FLAGS: remark: GEMM not lowered from its record: nest 0 of formulas: the record's flags are not the nest's
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json flag-number@formulas > %t.flagnumber.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.flagnumber.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=FLAGNUMBER
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.flagnumber.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=FLAGNUMBER
 // FLAGNUMBER: remark: GEMM not lowered from its record: nest 0 of formulas: the record is incomplete: a flag is no string
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json source-flag@formulas > %t.sourceflag.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.sourceflag.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SOURCEFLAG
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.sourceflag.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SOURCEFLAG
 // SOURCEFLAG: remark: GEMM not lowered from its record: nest 0 of formulas: the record's `reassociation.source_flag_reassoc` is not the nest's flag
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json a-root-c@formulas > %t.aroot.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.aroot.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=AROOT
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.aroot.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=AROOT
 // AROOT: remark: GEMM not lowered from its record: nest 0 of formulas: the record's A and B are not the roots the product reads
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json c-root@formulas > %t.croot.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.croot.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=CROOT
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.croot.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=CROOT
 // CROOT: remark: GEMM not lowered from its record: nest 0 of formulas: the record's C is root 0 and the nest stores to root 2
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json separation@formulas > %t.separation.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.separation.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SEPARATION
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.separation.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SEPARATION
 // SEPARATION: remark: GEMM not lowered from its record: nest 0 of formulas: the record assumes roots 0 and 1 apart, and the lowering checks only A and B against C
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json proof@formulas > %t.proof.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.proof.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=PROOF
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.proof.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=PROOF
 // PROOF: remark: GEMM not lowered from its record: nest 0 of formulas: the record proves two roots apart by an allocation, and both are arguments here
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json kind@formulas > %t.kind.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.kind.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=KIND
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.kind.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=KIND
 // KIND: remark: GEMM not lowered from its record: nest 0 of formulas: the record rests on a separation it does not know (witness)
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json unproved@formulas > %t.unproved.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.unproved.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNPROVED
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.unproved.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNPROVED
 // UNPROVED: remark: GEMM not lowered from its record: nest 0 of formulas: the record does not prove the view of A
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json parameter@formulas > %t.parameter.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.parameter.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=PARAMETER
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.parameter.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=PARAMETER
 // PARAMETER: remark: GEMM not lowered from its record: nest 0 of formulas: the record has no affine closed form for dimension 0 of the view of A
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json extra-dimension@formulas > %t.extradimension.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.extradimension.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=EXTRADIMENSION
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.extradimension.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=EXTRADIMENSION
 // EXTRADIMENSION: remark: GEMM not lowered from its record: nest 0 of formulas: the record's view of A has 3 dimensions, and A has rank 2
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json incomplete@formulas > %t.incomplete.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.incomplete.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=INCOMPLETE
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.incomplete.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=INCOMPLETE
 // INCOMPLETE: remark: GEMM not lowered from its record: nest 0 of formulas: the record is incomplete: `gemm.views` is no object
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json scope@formulas > %t.scope.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.scope.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SCOPE
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.scope.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SCOPE
 // SCOPE: remark: GEMM not lowered from its record: nest 0 of formulas: the record's claims hold for a range of arguments only, and the lowering is for every value
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json authorizes@formulas > %t.authorizes.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.authorizes.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=AUTHORIZES
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.authorizes.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=AUTHORIZES
 // AUTHORIZES: remark: GEMM not lowered from its record: nest 0 of formulas: the record claims to authorize a lowering, and no record this pass reads does
 // @tables_flat's record edited.
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json extra-refusal@tables_flat > %t.refusal.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.refusal.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REFUSAL
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.refusal.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REFUSAL
 // REFUSAL: remark: GEMM not lowered from its record: nest 0 of tables_flat: the record's status is VERIFIED_NOT_MAPPED: the view of C has no proposed closed form
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven.json table-form@tables_flat > %t.tableform.0.json
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.tableform.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=TABLEFORM
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.tableform.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=TABLEFORM
 // TABLEFORM: remark: GEMM not lowered from its record: nest 0 of tables_flat: the record's closed form of A is not the nest's address at the iteration (0, 0, 0)
 // The tables' budget of iterations, below the domain's 1536.
-// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_driven.json record-driven=true record-table-budget=1000" -o /dev/null 2>&1 | FileCheck %s --check-prefix=BUDGET
+// RUN: systolic-opt %S/nest_records_driven.mlir --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_driven.json record-table-budget=1000" -o /dev/null 2>&1 | FileCheck %s --check-prefix=BUDGET
 // BUDGET: remark: GEMM not lowered from its record: nest 0 of tables_flat: the domain has more than 1000 iterations, the most the tables are built for at compile time
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-index_before %S/Inputs/nest_records_driven.json tables_flat > %t.before.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.before.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=BEFORE
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.before.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=BEFORE
 // BEFORE: remark: GEMM not lowered from its record: nest 0 of index_before: the address of A depends on a value computed before the nest (memref.load): known only at run time
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-four_loops %S/Inputs/nest_records_driven.json formulas > %t.fourloops.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.fourloops.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=FOURLOOPS
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.fourloops.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=FOURLOOPS
 // FOURLOOPS: remark: GEMM not lowered from its record: nest 0 of four_loops: the nest has more than three loops, and the record's GEMM is a box of three
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-stores_a_value %S/Inputs/nest_records_driven.json formulas > %t.storesvalue.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.storesvalue.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=STORESVALUE
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.storesvalue.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=STORESVALUE
 // STORESVALUE: remark: GEMM not lowered from its record: nest 0 of stores_a_value: the store does not write the sum
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-adds_a_value %S/Inputs/nest_records_driven.json formulas > %t.addsvalue.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.addsvalue.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ADDSVALUE
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.addsvalue.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ADDSVALUE
 // ADDSVALUE: remark: GEMM not lowered from its record: nest 0 of adds_a_value: the addition does not add the product
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-adds_the_product_twice %S/Inputs/nest_records_driven.json formulas > %t.twice.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.twice.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=TWICE
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.twice.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=TWICE
 // TWICE: remark: GEMM not lowered from its record: nest 0 of adds_the_product_twice: the addition's other operand is no load of the body
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-multiplies_the_accumulator %S/Inputs/nest_records_driven.json formulas > %t.accfactor.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.accfactor.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ACCFACTOR
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.accfactor.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=ACCFACTOR
 // ACCFACTOR: remark: GEMM not lowered from its record: nest 0 of multiplies_the_accumulator: the product is not of two loads of the body other than the accumulator's
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-squares %S/Inputs/nest_records_driven.json formulas > %t.squares.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.squares.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SQUARES
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.squares.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=SQUARES
 // SQUARES: remark: GEMM not lowered from its record: nest 0 of squares: the product squares one load
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-accumulates_from_d %S/Inputs/nest_records_driven.json formulas > %t.fromd.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.fromd.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=FROMD
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.fromd.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=FROMD
 // FROMD: remark: GEMM not lowered from its record: nest 0 of accumulates_from_d: the accumulator is not read from the memref the sum is stored to
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-in_f64 %S/Inputs/nest_records_driven.json formulas > %t.f64.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.f64.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=F64
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.f64.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=F64
 // F64: remark: GEMM not lowered from its record: nest 0 of in_f64: the update is not in f32, the device's binary32
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-dynamic %S/Inputs/nest_records_driven.json formulas > %t.dynamic.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.dynamic.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=DYNAMIC
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.dynamic.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=DYNAMIC
 // DYNAMIC: remark: GEMM not lowered from its record: nest 0 of dynamic: A is no memref of static shape and the identity layout over the update's element type
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-c_permuted %S/Inputs/nest_records_driven.json formulas > %t.cperm.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.cperm.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=CPERM
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.cperm.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=CPERM
 // CPERM: remark: GEMM not lowered from its record: nest 0 of c_permuted: the nest reads C at an index the lowering cannot read as an affine form of its loops
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-i32_index %S/Inputs/nest_records_driven.json tables_flat > %t.i32.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.i32.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=I32
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.i32.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=I32
 // I32: remark: GEMM not lowered from its record: nest 0 of i32_index: the address of A is computed from i32, and the tables evaluate index and i64 arithmetic only
 // RUN: %python %S/Inputs/edit_nest_records.py %S/Inputs/nest_records_driven_refusals.json transplant-c_load_permuted %S/Inputs/nest_records_driven.json formulas > %t.cloadperm.0.json
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%t.cloadperm.0.json record-driven=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=CLOADPERM
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.cloadperm.0.json" -o /dev/null 2>&1 | FileCheck %s --check-prefix=CLOADPERM
 // CLOADPERM: remark: GEMM not lowered from its record: nest 0 of c_load_permuted: the nest reads C at an index the lowering cannot read as an affine form of its loops
 // C is not declared llvm.noalias: the research verifies the nest with the pairs authorized,
 // and the lowering's alias gate still refuses.

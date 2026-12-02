@@ -1,4 +1,4 @@
-// RUN: systolic-opt --affine-matmul-to-systolic=allow-fp-reassociation=true -split-input-file %s \
+// RUN: systolic-opt --systolic-lower-from-records="nest-records=%S/Inputs/affine_to_systolic_nofleet.json allow-fp-reassociation=true" -split-input-file %s \
 // RUN:   | FileCheck %s
 
 // Without a systolic.device fleet the whole iteration domain is one region:

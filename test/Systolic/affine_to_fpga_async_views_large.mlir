@@ -1,4 +1,5 @@
-// RUN: systolic-opt --systolic-declare-fpga-fleet --affine-matmul-to-systolic=allow-fp-reassociation=true \
+// RUN: systolic-opt --systolic-declare-fpga-fleet \
+// RUN:   --systolic-lower-from-records="nest-records=%S/Inputs/affine_to_fpga_async_views_large.json allow-fp-reassociation=true" \
 // RUN:   --lower-systolic-matmul-tile-to-fpga="async=true" --systolic-runtime-to-llvm %s | FileCheck %s
 
 // Compile-time guard for the staging of C views the asynchronous runtime
@@ -8,7 +9,9 @@
 // linear in the number of blocks, through bufferization and the LLVM
 // lowering. Lowering such a view block by block as tensors instead makes
 // one-shot bufferization cubic in the number of blocks (about four minutes
-// for this function), which shows here as a very slow test.
+// for this function), which shows here as a very slow test. The nest is
+// lowered from its record (Inputs/affine_to_fpga_async_views_large.json, as
+// `gemm-opt` writes it of this file).
 
 // CHECK-LABEL: llvm.func @rev128
 // CHECK:       llvm.call @fpga_gemm_begin

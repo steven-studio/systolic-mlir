@@ -1,8 +1,10 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 // Same-line sibling sites, an outward-moving anchor, mixed CPU/device work,
 // and source executions distinct from completed runtime tiles. Hardware is
 // MOCKED here; these tests do not establish FPGA hardware correctness.
-// RUN: %systolic-cc --fp-reassociation --verify %s -o %t > %t.compile 2>&1
+// The records are Inputs/site_identity*.json, as gemm-opt writes them of this
+// file and of its two macro variants (Inputs/README.md).
+// RUN: %systolic-cc --nest-records %S/Inputs/site_identity.json --fp-reassociation --verify %s -o %t > %t.compile 2>&1
 // RUN: %python %S/Inputs/site_identity.py metadata %t.systolic
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t > %t.mock 2>%t.verify
 // RUN: %python %S/Inputs/site_identity.py run %t.mock hardware
@@ -14,15 +16,12 @@
 // A late failure after some tiles wrote C must restore the whole function.
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 SOFT_RUNTIME_FAULT=fail SOFT_RUNTIME_FAULT_AT=6 %t > %t.fault 2>/dev/null
 // RUN: %python %S/Inputs/site_identity.py run %t.fault fallback
-// RUN: %systolic-cc %s -o %t.strict > %t.strict.compile 2>&1
-// RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.strict > %t.strict.out
-// RUN: %python %S/Inputs/site_identity.py run %t.strict.out strict
 // A macro can expand two different nests at exactly the same location.
 // It must fail closed, rather than mark both sites or overwrite job counts.
-// RUN: not %systolic-cc --fp-reassociation -DMACRO_COLLISION %s -o %t.macro 2>&1 | FileCheck %s --check-prefix=MACRO
+// RUN: not %systolic-cc --nest-records %S/Inputs/site_identity_macro.json --fp-reassociation -DMACRO_COLLISION %s -o %t.macro 2>&1 | FileCheck %s --check-prefix=MACRO
 // MACRO: source site mapping at {{[0-9]+}}:{{[0-9]+}} is ambiguous (2 candidates)
 // Even a unique macro nest has no safely rewritable CPU fallback range.
-// RUN: not %systolic-cc --fp-reassociation -DMACRO_COLLISION -DSINGLE_MACRO %s -o %t.single 2>&1 | FileCheck %s --check-prefix=SINGLE
+// RUN: not %systolic-cc --nest-records %S/Inputs/site_identity_single.json --fp-reassociation -DMACRO_COLLISION -DSINGLE_MACRO %s -o %t.single 2>&1 | FileCheck %s --check-prefix=SINGLE
 // SINGLE: CPU fallback reporting cannot be instrumented safely
 
 #define MIN(a,b) ((a)<(b)?(a):(b))

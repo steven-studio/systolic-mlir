@@ -1,21 +1,21 @@
 // REQUIRES: cfront-clang
 //
-// The C GEMM through the C front end and into the existing affine pipeline,
-// one RUN line per stage, every stage on the LLVM/MLIR 24 tools:
+// The C GEMM through the C front end, into MLIR the LLVM/MLIR 24 tools verify.
+// This is the front end by itself: it knows nothing of matrix multiplication,
+// and what it writes is what gemm-opt reads. Which nest is a GEMM is
+// gemm-opt's to say, and the lowering from its record is the backend's; both
+// are the driver's tests (test/SystolicCC) and the pass's
+// (test/Systolic/lower_from_records*.mlir, affine_to_fpga_pipeline.mlir, whose
+// nest is this one at 16 x 16 x 16).
+//
+// Two sizes: 16 x 16 x 16, whose IR is checked line by line below, and
+// 20 x 12 x 40, with extents that are no multiple of an array's.
 //
 // RUN: %cfront %s -DM=16 -DN=16 -DK=16 -o %t.mlir
 // RUN: FileCheck %s --check-prefix=IR --input-file=%t.mlir
 // RUN: systolic-opt %t.mlir -o /dev/null
-// RUN: systolic-opt --systolic-declare-fpga-fleet --test-affine-matmul-discovery %t.mlir -o /dev/null 2>&1 \
-// RUN:   | FileCheck %s --check-prefix=PART
-// RUN: systolic-opt --systolic-declare-fpga-fleet --affine-matmul-to-systolic=allow-fp-reassociation=true %t.mlir \
-// RUN:   | FileCheck %s --check-prefix=SYS
-// RUN: systolic-opt --systolic-declare-fpga-fleet --affine-matmul-to-systolic=allow-fp-reassociation=true \
-// RUN:   --lower-systolic-matmul-tile-to-fpga --systolic-runtime-to-llvm %t.mlir \
-// RUN:   | FileCheck %s --check-prefix=LLVM
 // RUN: %cfront %s -DM=20 -DN=12 -DK=40 -o %t.edge.mlir
-// RUN: systolic-opt --systolic-declare-fpga-fleet --affine-matmul-to-systolic=allow-fp-reassociation=true %t.edge.mlir \
-// RUN:   | FileCheck %s --check-prefix=EDGE
+// RUN: systolic-opt %t.edge.mlir -o /dev/null
 
 void gemm(float A[restrict M][K], float B[restrict K][N],
           float C[restrict M][N]) {
@@ -44,29 +44,3 @@ void gemm(float A[restrict M][K], float B[restrict K][N],
 // IR-NEXT:     } loc("gemm.c":23:5)
 // IR-NEXT:   } loc("gemm.c":22:3)
 // IR-NEXT:   func.return
-//
-// The existing recognizer and partitioner on that IR.
-//
-// PART:      recognition result: success
-// PART:      row extent: static 16
-// PART:      column extent: static 16
-// PART:      reduction extent: static 16
-// PART:      dense logical GEMM: yes, I/J/K on loops 0/1/2
-// PART:      fleet partition: 10 regions, exact
-//
-// SYS-LABEL: func.func @gemm
-// SYS-NOT:   affine.for
-// SYS-COUNT-2: systolic.matmul_tile {{.*}} m = 8 n = 8 k = 16 on @acc_8x8_0
-// SYS-COUNT-8: systolic.matmul_tile {{.*}} m = 4 n = 4 k = 16 on @acc_4x4_
-// SYS-NOT:   systolic.matmul_tile
-// SYS:       bufferization.materialize_in_destination
-//
-// LLVM:      llvm.func @gemm(
-// LLVM-COUNT-10: llvm.call @fpga_matmul_tiled_auto_scheduled
-// LLVM-NOT:  llvm.call @fpga_matmul_tiled_auto_scheduled
-// LLVM-NOT:  affine.
-//
-// Edge tiles and K-folding from the same source: 20x12x40 is 27 invocations.
-//
-// EDGE-COUNT-27: systolic.matmul_tile {{.*}} on @acc_
-// EDGE-NOT:  systolic.matmul_tile

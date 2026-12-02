@@ -1,62 +1,62 @@
-// The layering of the records mode, kept by a check (Inputs/check_layering.py, which lists
-// what is forbidden and why). lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp is the
-// high-level file: which nest goes which way, and in which order a GEMM's steps are emitted.
-// It must not depend on the header of the partition into boxes, nor on the headers of the
-// memref and arith operations, whether it includes them itself or a header it includes does:
-// how a step is emitted is behind Systolic/MatmulTileLowering.h.
+// What this project may not hold, kept by a check (Inputs/check_layering.py, which lists what
+// is forbidden and why). systolic-mlir is a backend: which loop nest is a GEMM is said and
+// proved by gemm-opt (gemm-opt-mlir), and a nest is lowered from the record it writes. The
+// recognizer of affine GEMM nests this project had, the legacy frontend
+// (MLIRSystolicLegacyFrontend, the pass --affine-matmul-to-systolic and its two test passes),
+// was removed, and stays removed: no file of the tree has the name of one of its sources or
+// headers, and no source, header, build file, script or test names its library, its passes,
+// its headers or its recognizer. And no step of a compile is Python: the driver, the front
+// end, the passes and the runtimes hold no Python file and name none outside a comment.
+// backend_layering.mlir has the rules on what the lowering's own files may depend on.
 //
-// The first command checks the tree and this build. The others check the checker, on small
-// trees under Inputs/layering that each break the rule one way, and on dependency lists as
-// `ninja -t deps` prints them.
+// The first two commands check the tree. The others check the checker, on small trees under
+// Inputs/layering that each break a rule one way.
 
-// The tree: the file's #include lines, followed through every header of the project it
-// includes, and the dependency list this build recorded for its object. A build whose list
-// cannot be read is not passed.
-// RUN: %python %S/Inputs/check_layering.py --source-root %S/../.. --find-build-root-from %t --require-deps | FileCheck %s --check-prefix=TREE
-// TREE: lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp: its includes and the compiler's dependency list hold none of the 3 forbidden headers
+// The tree: nothing of the legacy frontend in it, by file name or by name in a file.
+// RUN: %python %S/Inputs/check_layering.py --rules project --source-root %S/../.. | FileCheck %s --check-prefix=TREE
+// TREE-NOT: ARCHITECTURE VIOLATION
+// TREE: the project: no file of the removed legacy frontend, and none of its names in {{[0-9]+}} file(s) of lib, include, tools, runtime, research, scripts, eval, test
 
-// A tree that keeps the rule. The header that is to be forbidden later is said, not refused,
-// and the other object of the list may depend on what this one may not.
-// RUN: %python %S/Inputs/check_layering.py --source-root %S/Inputs/layering/clean --deps-file %S/Inputs/layering/deps_clean.txt --require-deps | FileCheck %s --check-prefix=CLEAN
+// The tree: no Python among the programs a compile is made of.
+// RUN: %python %S/Inputs/check_layering.py --rules no-python --source-root %S/../.. | FileCheck %s --check-prefix=PIPELINE
+// PIPELINE-NOT: ARCHITECTURE VIOLATION
+// PIPELINE: the pipeline: no Python file and no name of Python or of a .py file outside a comment in {{[0-9]+}} source(s) of tools/systolic-cc, tools/systolic-cfront, tools/systolic-opt, lib, include, runtime, runtime/offload
+
+// A tree that keeps every rule. Its driver's comment says that a driver was once written in
+// Python, and a harness of its runtime is a Python file no compile runs: neither is refused.
+// RUN: %python %S/Inputs/check_layering.py --source-root %S/Inputs/layering/clean | FileCheck %s --check-prefix=CLEAN
 // CLEAN-NOT: ARCHITECTURE VIOLATION
-// CLEAN:     not forbidden yet: lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp still depends on mlir/Dialect/Affine/IR/AffineOps.h
-// CLEAN:     its includes and the compiler's dependency list hold none of the 3 forbidden headers
+// CLEAN: the project: no file of the removed legacy frontend
+// CLEAN: lib/Systolic/Transforms/RecordDrivenLowering.cpp: its includes hold none of the
+// CLEAN: the pipeline: no Python file and no name of Python
 
-// The file includes a forbidden header itself.
-// RUN: not %python %S/Inputs/check_layering.py --source-root %S/Inputs/layering/direct | FileCheck %s --check-prefix=DIRECT
-// DIRECT:      ARCHITECTURE VIOLATION: lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp (the high-level dispatch file of the records mode) depends on mlir/Dialect/MemRef/IR/MemRef.h
-// DIRECT-NEXT: through its own #include: lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp:8 includes mlir/Dialect/MemRef/IR/MemRef.h
-// DIRECT-NEXT: forbidden because it brings memref operations
-// DIRECT-NEXT: The high-level dispatch file must not include low-level IR or partitioning headers, itself
-// DIRECT-NEXT: or through a header it includes. Put the detail behind MatmulTileLowering
-// DIRECT:      高層調度檔不應直接包含底層 IR/Partitioning 標頭，請將細節封裝進 `MatmulTileLowering`。
-// DIRECT-NOT:  hold none of the
+// The legacy frontend comes back, each way a rule names: a source and a header of its names,
+// its library in a build file, a removed source named in a comment of the backend, the
+// registration of its passes in the tool, its pass as an option the driver gives, a test pass
+// in a test's RUN line, its recognizer in a comment.
+// RUN: not %python %S/Inputs/check_layering.py --rules project --source-root %S/Inputs/layering/legacy_back | FileCheck %s --check-prefix=BACK
+// BACK:      ARCHITECTURE VIOLATION: lib/Systolic/Transforms/AffineMatmulAnalysis.cpp has the name of a file of the removed legacy frontend
+// BACK-NEXT: ARCHITECTURE VIOLATION: include/Systolic/RankPartitionKernelCoset.h has the name of a file of the removed legacy frontend
+// BACK-NEXT: ARCHITECTURE VIOLATION: lib/Systolic/Transforms/CMakeLists.txt:2 names MLIRSystolicLegacyFrontend (the library of the legacy frontend)
+// BACK-NEXT: ARCHITECTURE VIOLATION: lib/Systolic/Transforms/MatmulTileLowering.cpp:2 names AffineMatmulToSystolic (a source of the legacy frontend)
+// BACK-NEXT: ARCHITECTURE VIOLATION: tools/systolic-cc/systolic-cc.c:2 names affine-matmul-to-systolic (the pass of the legacy frontend)
+// BACK-NEXT: ARCHITECTURE VIOLATION: tools/systolic-opt/systolic-opt.cpp:4 names registerSystolicLegacyFrontendPasses (the registration of the legacy frontend's passes)
+// BACK-NEXT: ARCHITECTURE VIOLATION: test/Systolic/lower.mlir:1 names test-affine-matmul-discovery (a test pass of the legacy frontend)
+// BACK-NEXT: ARCHITECTURE VIOLATION: test/Systolic/lower.mlir:2 names recognizeLogicalMatmul (the recognizer of affine GEMM nests)
+// BACK-NEXT: This project holds no recognizer: which nest is a GEMM is gemm-opt's to say (gemm-opt-mlir), and a nest
+// BACK:      本專案不含任何辨識器：舊前端（MLIRSystolicLegacyFrontend）已刪除，其檔案、標頭、pass 與符號一律不得再出現；
+// BACK-NOT:  the project: no file of the removed legacy frontend
 
-// Headers the file includes bring them: one a hop away, one two, each chain said hop by
-// hop with its file and line.
-// RUN: not %python %S/Inputs/check_layering.py --source-root %S/Inputs/layering/transitive | FileCheck %s --check-prefix=THROUGH
-// THROUGH:      ARCHITECTURE VIOLATION: lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp (the high-level dispatch file of the records mode) depends on Systolic/AffineMatmulPartitioning.h
-// THROUGH-NEXT: through a header it includes: lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp:4 includes Systolic/MatmulTileLowering.h; include/Systolic/MatmulTileLowering.h:3 includes Systolic/AffineMatmulPartitioning.h
-// THROUGH:      ARCHITECTURE VIOLATION: lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp (the high-level dispatch file of the records mode) depends on mlir/Dialect/Arith/IR/Arith.h
-// THROUGH-NEXT: through a header it includes: lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp:5 includes Systolic/NestRecordLowering.h; include/Systolic/NestRecordLowering.h:3 includes Systolic/NestRecordGate.h; include/Systolic/NestRecordGate.h:4 includes mlir/Dialect/Arith/IR/Arith.h
-// THROUGH:      高層調度檔不應直接包含底層 IR/Partitioning 標頭，請將細節封裝進 `MatmulTileLowering`。
+// A step of the compile is Python: the driver names an interpreter and a script, a Python
+// file sits among the driver's sources, and what a program is linked with names Python.
+// RUN: not %python %S/Inputs/check_layering.py --rules no-python --source-root %S/Inputs/layering/python_step | FileCheck %s --check-prefix=PYTHON
+// PYTHON:      ARCHITECTURE VIOLATION: runtime/offload/soft_runtime.c:2 names Python outside a comment
+// PYTHON-NEXT: ARCHITECTURE VIOLATION: tools/systolic-cc/make_records.py is a Python file among the sources of the compile pipeline
+// PYTHON-NEXT: ARCHITECTURE VIOLATION: tools/systolic-cc/systolic-cc.c:2 names python outside a comment
+// PYTHON:      編譯管線零 Python 依賴
+// PYTHON-NOT:  the pipeline: no Python file
 
-// No #include of the project names it and the compiler opened it all the same, through a
-// header of MLIR: only the build's list shows that, and it is refused as well.
-// RUN: not %python %S/Inputs/check_layering.py --source-root %S/Inputs/layering/clean --deps-file %S/Inputs/layering/deps_memref.txt | FileCheck %s --check-prefix=COMPILER
-// COMPILER:      ARCHITECTURE VIOLATION: lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp (the high-level dispatch file of the records mode) depends on mlir/Dialect/MemRef/IR/MemRef.h
-// COMPILER-NEXT: the compiler opened it for this file's object, though no #include of the file or of this project's headers names it
-// COMPILER:      高層調度檔不應直接包含底層 IR/Partitioning 標頭，請將細節封裝進 `MatmulTileLowering`。
-
-// The header that is to be forbidden later no longer reaches the file: the check fails
-// once, to have its entry moved, so that what was gained is kept.
-// RUN: not %python %S/Inputs/check_layering.py --source-root %S/Inputs/layering/tightened --deps-file %S/Inputs/layering/deps_no_affine.txt | FileCheck %s --check-prefix=TIGHTEN
-// TIGHTEN-NOT: ARCHITECTURE VIOLATION
-// TIGHTEN:     RULE TO TIGHTEN: lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp no longer depends on mlir/Dialect/Affine/IR/AffineOps.h. Keep it so: move the entry from PLANNED to FORBIDDEN in test/Systolic/Inputs/check_layering.py.
-
-// What cannot be checked is not passed: the file is not where the rule says (moved or
-// renamed: the rule must follow it), or the build's list is asked for and is stale.
-// RUN: not %python %S/Inputs/check_layering.py --source-root %S/Inputs/layering/nowhere | FileCheck %s --check-prefix=MOVED
-// MOVED: CANNOT CHECK: lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp is not under
-// RUN: not %python %S/Inputs/check_layering.py --source-root %S/Inputs/layering/clean --deps-file %S/Inputs/layering/deps_stale.txt --require-deps | FileCheck %s --check-prefix=STALE
-// STALE: CANNOT CHECK: the compiler's dependency list of lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp cannot be read: the dependency record of {{.*}}GeneralizedMatmulToSystolic.cpp.o is stale
+// What cannot be checked is not passed: a program of the pipeline is not where the rule says.
+// RUN: not %python %S/Inputs/check_layering.py --rules no-python --source-root %S/Inputs/layering/nowhere | FileCheck %s --check-prefix=MOVED
+// MOVED: CANNOT CHECK: tools/systolic-cc is not under
+// MOVED-NOT: the pipeline: no Python file

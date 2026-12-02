@@ -1,4 +1,4 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
 // A C program compiled by systolic-cc: the compiler finds the matrix
 // multiplications it can run on the 1x8x8 + 3x4x4 fleet, offloads those
@@ -7,7 +7,7 @@
 // that say where each GEMM ran. Software runtime model (NOT the FPGA): this
 // is a compiler-correctness test.
 //
-// RUN: %systolic-cc --fp-reassociation --verify --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: %systolic-cc --nest-records %S/Inputs/program.json --fp-reassociation --verify --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
 // RUN: %t > %t.out 2> %t.err
 // RUN: FileCheck %s --check-prefix=VERIFY --input-file=%t.err
 // RUN: FileCheck %s --check-prefix=LABELS --input-file=%t.out
@@ -16,7 +16,7 @@
 // RUN: grep -v '^\[systolic-cc\]' %t.out | diff %t.cpu.out -
 //
 // Without --explain the compiler says nothing.
-// RUN: %systolic-cc --fp-reassociation %s -o %t.quiet 2>&1 | count 0
+// RUN: %systolic-cc --nest-records %S/Inputs/program.json --fp-reassociation %s -o %t.quiet 2>&1 | count 0
 
 #include <stdio.h>
 
@@ -128,9 +128,9 @@ int main(void) {
 // PLAN-DAG: program.c:75:1: note: 'main' is outside the supported C subset and is not translated: only functions returning void are supported (got 'int')
 // PLAN-DAG: program.c:24:1: note: 'matmul' is offloaded: 10 systolic tile invocation(s)
 // PLAN-DAG: program.c:35:1: note: 'product' is offloaded: 27 systolic tile invocation(s)
-// PLAN-DAG: program.c:47:1: note: 'scale' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// PLAN-DAG: program.c:54:1: note: 'matmul_f64' stays on the host: the FPGA datapath is fp32 and it uses double arrays
-// PLAN-DAG: program.c:63:1: note: 'matmul_alias' stays on the host: no GEMM the systolic arrays can run was recognized in it (line 64: A may overlap C; declare the arguments llvm.noalias (C restrict) or pass assume-no-alias)
+// PLAN-DAG: program.c:47:1: note: 'scale' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of scale__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no multiply-accumulate
+// PLAN-DAG: program.c:54:1: note: 'matmul_f64' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of matmul_f64__systolic_kernel: the update is not in f32, the device's binary32)
+// PLAN-DAG: program.c:63:1: note: 'matmul_alias' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of matmul_alias__systolic_kernel: A may overlap C; declare the arguments llvm.noalias (C restrict) or pass assume-no-alias)
 // PLAN:     wrote {{.*}} (2 function(s) offloaded, runtime: software model, NOT the FPGA
 //
 // Every offloaded call checked against the same function compiled for the

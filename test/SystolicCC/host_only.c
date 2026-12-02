@@ -1,16 +1,16 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
 // A program with nothing to offload compiles and runs as plain C; the
 // compiler says why each function stays on the host (--explain). The GEMM
 // it did not recognize reports that the CPU ran it; the axpy loop is not a
 // GEMM and reports nothing.
 //
-// RUN: %systolic-cc --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: %systolic-cc --nest-records %S/Inputs/host_only.json --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
 // RUN: %t | FileCheck %s --check-prefix=OUT --match-full-lines
 
 #include <stdio.h>
 
-// PLAN-DAG: host_only.c:[[@LINE+1]]:1: note: 'axpy' stays on the host: no GEMM the systolic arrays can run was recognized in it
+// PLAN-DAG: host_only.c:[[@LINE+1]]:1: note: 'axpy' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of axpy__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no multiply-accumulate
 void axpy(float y[restrict 8], float x[restrict 8], float a) {
   for (int i = 0; i < 8; ++i)
     y[i] += a * x[i];

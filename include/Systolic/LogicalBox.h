@@ -1,10 +1,8 @@
 //===- LogicalBox.h - A box of the logical GEMM space ------------*- C++ -*-===//
 //
 // The coordinates I, J and K of a GEMM and a rectangular region of them. A plain value: the
-// partitioner of a recognized GEMM (Systolic/AffineMatmulPartitioning.h) produces boxes, and
-// the steps every lowering shares (Systolic/MatmulTileLowering.h) take the plan's tiles as
-// boxes. It is a header of its own so that the second does not need the first, which
-// brings the affine recognizer with it.
+// steps every lowering shares (Systolic/MatmulTileLowering.h) take the plan's tiles as
+// boxes, and prove that they partition the GEMM's box exactly.
 //
 //===----------------------------------------------------------------------===//
 
@@ -17,8 +15,7 @@
 namespace mlir {
 namespace systolic {
 
-/// Logical GEMM coordinates, in the order LogicalBox and DenseLogicalGemm
-/// index them.
+/// Logical GEMM coordinates, in the order LogicalBox indexes them.
 enum LogicalGemmDim : unsigned { kLogicalI = 0, kLogicalJ = 1, kLogicalK = 2 };
 
 /// A rectangular region of the dense logical GEMM space: the ordinals

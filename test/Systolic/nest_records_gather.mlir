@@ -1,7 +1,7 @@
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_gather.json record-driven=true report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_gather.json record-driven=true" | FileCheck %s --check-prefix=TILES
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_gather.json record-driven=true" --lower-systolic-matmul-tile-to-fpga | FileCheck %s --check-prefix=SYNC
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_gather_off.json record-driven=true report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=OFF
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_gather.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_gather.json" | FileCheck %s --check-prefix=TILES
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_gather.json" --lower-systolic-matmul-tile-to-fpga | FileCheck %s --check-prefix=SYNC
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_gather_off.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=OFF
 //
 // Experimental (exp/semgus-indirect-dp): C[i, j] += A[dp[i], k] * B[k, j], dp a read-only
 // integer row index (MoE's sorted_token_ids, a BSR column index). Inputs/nest_records_gather.json

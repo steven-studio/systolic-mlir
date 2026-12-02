@@ -1,4 +1,4 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 // This fixture isolates the established fast-path decisions and their
 // intentional refusals; all existing assertions remain in force. Automatic
 // general fallback is independently tested by general_affine.c without opt-in.
@@ -30,25 +30,25 @@
 // NO REAL HARDWARE HERE: the software runtime model computes every tile;
 // SOFT_RUNTIME_MOCK_HARDWARE=1 makes it claim to be the FPGA.
 //
-// RUN: env SYSTOLIC_CC_TEST_FAST_PATH_ONLY=1 %systolic-cc --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_rank1.json --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
 // PLAN-DAG: note: 'c10_j10' is offloaded: 3 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'c10_j11' is offloaded: 3 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 6 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'cipj' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 8 invocation(s) per call (the loops around them repeat them)
+// PLAN-DAG: note: 'c10_j11' is offloaded: 3 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'cipj' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'c4_j4' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'c4_j5' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 6 invocation(s) per call (the loops around them repeat them)
+// PLAN-DAG: note: 'c4_j5' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'a5ik_k5' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'a5ik_k7' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'a2kk' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'hankel_34' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'merged_k' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 't4_j10' is offloaded: 3 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 't4_j11' is offloaded: 3 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 6 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'j_outer_j11' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 11 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'assign_c10_j11' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// PLAN-DAG: note: 'assign_cipj' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// PLAN-DAG: note: 'k_outer_j11' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// PLAN-DAG: note: 'sheared_j11' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// PLAN-DAG: note: 'triangle_j' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
+// PLAN-DAG: note: 't4_j11' is offloaded: 3 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'j_outer_j11' is offloaded: 3 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: note: 'assign_c10_j11' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of assign_c10_j11__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'assign_cipj' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of assign_cipj__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'k_outer_j11' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of k_outer_j11__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: two outputs of one iteration of level 0 of the contract share a
+// PLAN-DAG: note: 'sheared_j11' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of sheared_j11__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record is VERIFIED_NOT_MAPPED, and not only for views
+// PLAN-DAG: note: 'triangle_j' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of triangle_j__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record is VERIFIED_NOT_MAPPED, and not only for views without
 // PLAN: wrote {{.*}} (13 function(s) offloaded
 //
 // RUN: %t > %t.soft
@@ -56,18 +56,18 @@
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t > %t.mock
 // RUN: FileCheck %s --check-prefix=ALL --input-file=%t.mock
 // ALL: [case] c10_j10: equal, offloaded (3)
-// ALL: [case] c10_j11: equal, offloaded (6)
-// ALL: [case] cipj: equal, offloaded (8)
+// ALL: [case] c10_j11: equal, offloaded (3)
+// ALL: [case] cipj: equal, offloaded (2)
 // ALL: [case] c4_j4: equal, offloaded (1)
-// ALL: [case] c4_j5: equal, offloaded (6)
+// ALL: [case] c4_j5: equal, offloaded (2)
 // ALL: [case] a5ik_k5: equal, offloaded (1)
 // ALL: [case] a5ik_k7: equal, offloaded (1)
 // ALL: [case] a2kk: equal, offloaded (2)
 // ALL: [case] hankel_34: equal, offloaded (2)
 // ALL: [case] merged_k: equal, offloaded (2)
 // ALL: [case] t4_j10: equal, offloaded (3)
-// ALL: [case] t4_j11: equal, offloaded (6)
-// ALL: [case] j_outer_j11: equal, offloaded (11)
+// ALL: [case] t4_j11: equal, offloaded (3)
+// ALL: [case] j_outer_j11: equal, offloaded (3)
 // ALL: [case] assign_c10_j11: equal, NOT OFFLOADED (0)
 // ALL: [case] assign_cipj: equal, NOT OFFLOADED (0)
 // ALL: [case] k_outer_j11: equal, NOT OFFLOADED (0)
@@ -77,9 +77,9 @@
 //
 // Every offloaded call also against the function as written, on the CPU, with
 // the synchronous and the asynchronous submission:
-// RUN: env SYSTOLIC_CC_TEST_FAST_PATH_ONLY=1 %systolic-cc --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_rank1.json --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.v 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
-// RUN: env SYSTOLIC_CC_TEST_FAST_PATH_ONLY=1 %systolic-cc --fp-reassociation --submission async --verify %s -o %t.va > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_rank1.json --fp-reassociation --submission async --verify %s -o %t.va > /dev/null 2>&1
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.va 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
 // VERIFY: c10_j10 ({{.*}}): verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY: c10_j11 ({{.*}}): verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
@@ -95,89 +95,6 @@
 // VERIFY: t4_j11 ({{.*}}): verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY: j_outer_j11 ({{.*}}): verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY-NOT: MISMATCH
-//
-// The asynchronous submission keeps the read-modify-write of C serial across
-// batches: in each batch loop body the GEMM is begun, its tiles submitted, and
-// waited for (the results accumulated into C) before the loop's next
-// iteration begins the next batch (the kernels of the --verify build above):
-// RUN: FileCheck %s --check-prefix=ASYNC --input-file=%t.va.systolic/50-fpga.mlir
-// ASYNC-LABEL: func.func @c10_j11__systolic_kernel(
-// ASYNC:       affine.for %{{.*}} = 0 to 2 {
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       %[[G:[0-9]+]] = llvm.call @fpga_gemm_begin(
-// ASYNC-COUNT-3: llvm.call @fpga_tile_submit(%[[G]],
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       llvm.call @fpga_gemm_wait(%[[G]])
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       bufferization.materialize_in_destination
-// ASYNC-NEXT:  {{^    }$}}
-// ASYNC-NEXT:  return
-// ASYNC-LABEL: func.func @cipj__systolic_kernel(
-// ASYNC:       affine.for %{{.*}} = 0 to 4 {
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       %[[G:[0-9]+]] = llvm.call @fpga_gemm_begin(
-// ASYNC-COUNT-2: llvm.call @fpga_tile_submit(%[[G]],
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       llvm.call @fpga_gemm_wait(%[[G]])
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       bufferization.materialize_in_destination
-// ASYNC-NEXT:  {{^    }$}}
-// ASYNC-NEXT:  return
-// ASYNC-LABEL: func.func @c4_j5__systolic_kernel(
-// ASYNC:       affine.for %{{.*}} = 0 to 3 {
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       %[[G:[0-9]+]] = llvm.call @fpga_gemm_begin(
-// ASYNC-COUNT-2: llvm.call @fpga_tile_submit(%[[G]],
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       llvm.call @fpga_gemm_wait(%[[G]])
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       bufferization.materialize_in_destination
-// ASYNC-NEXT:  {{^    }$}}
-// ASYNC-NEXT:  return
-// ASYNC-LABEL: func.func @t4_j11__systolic_kernel(
-// ASYNC:       affine.for %{{.*}} = 0 to 2 {
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       %[[G:[0-9]+]] = llvm.call @fpga_gemm_begin(
-// ASYNC-COUNT-3: llvm.call @fpga_tile_submit(%[[G]],
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       llvm.call @fpga_gemm_wait(%[[G]])
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       bufferization.materialize_in_destination
-// ASYNC-NEXT:  {{^    }$}}
-// ASYNC-NEXT:  return
-// ASYNC-LABEL: func.func @j_outer_j11__systolic_kernel(
-// ASYNC:       affine.for %{{.*}} = 0 to 11 {
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       %[[G:[0-9]+]] = llvm.call @fpga_gemm_begin(
-// ASYNC-COUNT-1: llvm.call @fpga_tile_submit(%[[G]],
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       llvm.call @fpga_gemm_wait(%[[G]])
-// ASYNC-NOT:   llvm.call @fpga_
-// ASYNC:       bufferization.materialize_in_destination
-// ASYNC-NEXT:  {{^    }$}}
-// ASYNC-NEXT:  return
-//
-// Strict floating point (no --fp-reassociation): nothing is offloaded.
-// RUN: env SYSTOLIC_CC_TEST_FAST_PATH_ONLY=1 %systolic-cc --explain %s -o %t.strict 2>&1 | FileCheck %s --check-prefix=STRICT
-// STRICT-DAG: note: 'c10_j10' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 'c10_j11' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 'cipj' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 'c4_j4' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 'c4_j5' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 'a5ik_k5' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 'a5ik_k7' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 'a2kk' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 'hankel_34' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 'merged_k' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 't4_j10' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 't4_j11' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 'j_outer_j11' stays on the host: its GEMM is offloaded only with permission to reassociate floating-point sums
-// STRICT-DAG: note: 'assign_c10_j11' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// STRICT-DAG: note: 'assign_cipj' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// STRICT-DAG: note: 'k_outer_j11' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// STRICT-DAG: note: 'sheared_j11' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// STRICT-DAG: note: 'triangle_j' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// STRICT: wrote {{.*}} (0 function(s) offloaded
 
 #include <stdio.h>
 #include <string.h>

@@ -1,13 +1,12 @@
 //===- NestRecordLowering.h - A GEMM lowered from its record ------*- C++ -*-===//
 //
 // Stage 3 of docs/GENERALIZED_GEMM_SCOPE.md. With
-// --affine-matmul-to-systolic="nest-records=FILE record-driven=true", a loop nest in which the
-// production recognizer finds no GEMM is lowered from its record: the research recognizer's
-// verified coordinates I, J, K and its operand mappings drive the lowering, and the
-// production recognizer's success is not asked for. Everything stage 2 checks of the record
-// by itself still holds (NestRecordGate.h, checkRecordAtNest): the binding, the roots, the
-// index width, the verified claims. What stage 2 then compared with the production recognizer
-// is compared here with the nest itself, read from its IR:
+// --systolic-lower-from-records="nest-records=FILE", a loop nest is lowered from its record:
+// the verified coordinates I, J, K and the operand mappings that gemm-opt's recognizer wrote
+// drive the lowering, and no recognizer of this project is asked, for it has none. Everything
+// checked of the record by itself holds first (Systolic/NestRecordChecks.h,
+// checkRecordAtNest): the binding, the roots, the index width, the verified claims. Then the
+// record is compared with the nest itself, read from its IR:
 //
 //   - the nest is a perfect band of loops with constant bounds and step 1, one per level of
 //     the record, in its order, with the record's bounds, or with bounds that are the
@@ -91,8 +90,8 @@
 //             ends: they then cover one range, in increasing order, each value once. A window
 //             that overlaps the one before, leaves a value out or is empty is refused.
 //
-// Nothing here changes the IR; GeneralizedMatmulToSystolic.cpp emits the GEMM from the result,
-// after its own alias gate and floating-point policy.
+// Nothing here changes the IR; RecordDrivenLowering.cpp emits the GEMM from the result, after
+// its own alias gate and floating-point policy.
 //
 //===----------------------------------------------------------------------===//
 #ifndef SYSTOLIC_NESTRECORDLOWERING_H

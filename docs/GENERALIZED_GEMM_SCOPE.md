@@ -1,5 +1,17 @@
 # Generalized GEMM recognition: scope of this term (2026-11-16)
 
+> **Note (after the cut of the legacy frontend, branch `feat/cut-legacy-frontend`).** Stage 2
+> of this plan (the dense lowering of the affine recognizer, gated by records) and the
+> "fallback in systolic-cc" went with the legacy frontend they belonged to, and so did the
+> comparison of a record with the recognizer's report (`nest_affine_compare.py`). Stage 3, the
+> lowering of a nest from its record, is what remains, as the one pipeline:
+> `--systolic-lower-from-records`, with the records and the hand-off written by `gemm-opt` of
+> gemm-opt-mlir. The end-to-end scripts (`nest_*_e2e.py`) remain and lower with that pass;
+> their two variants that ran the recognizer are gone. The sections below are the record of
+> what was planned and built at the time; where they name `--affine-matmul-to-systolic`,
+> `record-driven=true` or `generalized-fallback`, they describe code that is on the branch
+> `feat/p4b-coordinates` and before it.
+
 A planning record, written at `d974400` from the documents and the code, with nothing built
 or run. Where an earlier document lists M4c, M4d, G6 or G7 as the next step, this one takes
 precedence. Stages 1, 2 and 3 of the plan were then built, and stage 3 was carried to GEMMs

@@ -29,7 +29,7 @@ elif mode == "metadata":
         assert pair[0]["anchors"][0]["col"] != pair[0]["col"]
         assert not ({a["begin"] for a in pair[0]["anchors"]} &
                     {a["begin"] for a in pair[1]["anchors"]})
-    records = re.findall(r":(\d+):(\d+): remark: affine GEMM .*? lowered as (\d+) exact region",
+    records = re.findall(r":(\d+):(\d+): remark: GEMM .*? lowered from its record as (\d+) exact region",
                          (directory / "20-remarks.txt").read_text())
     # Three lowered nests, four original sites, twelve jobs: distinct units.
     assert len(records) == 3, records
@@ -52,9 +52,7 @@ elif mode == "run":
         end = re.fullmatch(r"END jobs=(\d+) failed=(\d+) equal=1", lines.pop(0))
         assert end, lines
         jobs, failed = map(int, end.groups())
-        if policy == "strict":
-            assert (jobs, failed) == (0, 0)
-        elif policy == "fallback" and case == 0:
+        if policy == "fallback" and case == 0:
             assert failed == 1 and jobs < 7, (jobs, failed)
         else:
             assert (jobs, failed) == ((7 if case == 0 else 5), 0), (jobs, failed)

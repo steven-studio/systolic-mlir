@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Stage 2 (docs/GENERALIZED_GEMM_SCOPE.md), end to end: records of loop nests, through the
-production pass, to tiles, runtime calls and a run.
+"""The lowering from records, end to end: records of loop nests, through the backend's pass
+(--systolic-lower-from-records), to tiles, runtime calls and a run.
 
 A module of functions is printed here as MLIR with static shapes, from specs: one product
 over a box in binary32 with reassoc, the same with no flag, the same in 32-bit integers, a
@@ -10,14 +10,17 @@ another wrote, three nests in a chain, and an output zeroed by a loop before two
 accumulate into it. For each variant of records:
 
   records       the research tool's records, every pair of roots authorized, 64-bit index
-  unauthorized  its records with no pair authorized: nothing is verified
+  unauthorized  its records with no pair authorized: nothing is verified, nothing is lowered,
+                and what runs is the program as written (the reference is compared with the
+                original program here)
   stale         the records, and a program whose first product's M changed since
-  off           no records: the pass as it is without the option
 
-the production tool lowers the module (--affine-matmul-to-systolic, then
+systolic-opt lowers the module (--systolic-lower-from-records with nest-records, then
 --lower-systolic-matmul-tile-to-fpga, synchronous and asynchronous, then to LLVM), and a C
 driver printed here runs every function against the software runtime model and against a
-reference in plain C that runs the same loops in the same order. What is checked:
+reference in plain C that runs the same loops in the same order. The pass reads records and
+nothing else: this project has no recognizer of its own, and without records it does not
+run. What is checked:
 
 - Which nests are lowered, from the pass's remarks, against what the variant must give: a
   nest is lowered only with a record that agrees, and the lowering's own refusals stand.
@@ -584,12 +587,11 @@ def lowered_set(remarks, places):
         key = by_line.get(line)
         if key is None:
             continue
-        found = re.match(r"(?:affine GEMM \d+x\d+x\d+|GEMM \d+x\d+x\d+ of nest \d+ of \w+) lowered (?:from its record )?"
-                         r"as (\d+) exact region", text)
+        found = re.match(r"GEMM \d+x\d+x\d+ of nest \d+ of \w+ lowered from its record as (\d+) exact region", text)
         if found:
             lowered.add(key)
             regions[key] = int(found.group(1))
-        elif text.startswith("affine GEMM not lowered") or text.startswith("GEMM not lowered from its record"):
+        elif text.startswith("GEMM not lowered from its record"):
             refused[key] = text
     return lowered, regions, refused
 
@@ -670,8 +672,8 @@ def variant(args, work, name, specs, records_path, expected_lowered, counts, ext
     source = directory / "module.mlir"
     source_text = mlir_module(specs)
     source.write_text(source_text)
-    option = "report=true" + (f" nest-records={records_path}" if records_path else "") + extra_option
-    done = must([args.systolic_opt, source, FLEET, f"--affine-matmul-to-systolic={option}", "-o", directory / "40.mlir"],
+    option = f"report=true nest-records={records_path}" + extra_option
+    done = must([args.systolic_opt, source, FLEET, f"--systolic-lower-from-records={option}", "-o", directory / "40.mlir"],
                 f"{name}: the pass")
     (directory / "remarks.txt").write_text(done.stderr)
     places = statement_lines(source_text)
@@ -767,8 +769,7 @@ def main():
         gated = everything - host
         plan = [("records", functions(), work / "records.json", gated),
                 ("unauthorized", functions(), work / "unauthorized.json", set()),
-                ("stale", functions(stale=True), work / "records.json", gated - {("e2e_single", 0)}),
-                ("off", functions(), None, gated)]
+                ("stale", functions(stale=True), work / "records.json", gated - {("e2e_single", 0)})]
         for name, source_text, records_path, expected in plan:
             try:
                 variant(args, work, name, source_text, records_path, expected, counts)
@@ -779,8 +780,8 @@ def main():
             shutil.rmtree(work, ignore_errors=True)
     for key in sorted(counts):
         print(f"{counts[key]:6d}  {key}")
-    minimum = {"variants with the expected nests lowered": 4, "lowered modules with calls in program order": 8,
-               "programs run": 8, "function runs with the announced invocations": 8 * len(FUNCTIONS) * 2,
+    minimum = {"variants with the expected nests lowered": 3, "lowered modules with calls in program order": 6,
+               "programs run": 6, "function runs with the announced invocations": 6 * len(FUNCTIONS) * 2,
                "runs where some lowered cell has other bits, within its bound": 2}
     for key, least in minimum.items():
         if counts[key] < least:

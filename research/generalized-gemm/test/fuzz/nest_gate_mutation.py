@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Stages 2 and 3 mutation test (docs/GENERALIZED_GEMM_SCOPE.md): the production gate on records
-of loop nests, and the lowering from records. Each mutant weakens one check of
-lib/Systolic/Transforms/NestRecordGate.cpp, of NestRecordLowering.cpp, of the pass's entry in
-AffineMatmulToSystolic.cpp, of the records mode and the lowering from records in
-GeneralizedMatmulToSystolic.cpp, of the tables' emission in MatmulTileLowering.cpp, or of the
-binding in NestBinding.cpp, in a copy of the production
+"""Mutation test of the lowering from records (docs/GENERALIZED_GEMM_SCOPE.md, stages 2 and 3):
+what the backend checks of a record of a loop nest before it lowers the nest from it. Each
+mutant weakens one check of lib/Systolic/Transforms/NestRecordChecks.cpp (the record: read,
+about this nest of this input, complete and verified), of NestRecordLowering.cpp (the nest's
+own checks), of the lowering's alias gate, floating-point policy and emission in
+RecordDrivenLowering.cpp, of the tables' emission in MatmulTileLowering.cpp, or of the
+binding in NestBinding.cpp, in a copy of the backend's
 sources built in a scratch directory; the copy unmodified must pass first. The tests are the
-production tests of the gate and of the lowering from records: test/Systolic/nest_records.mlir,
+backend's tests of the lowering from records: test/Systolic/nest_records.mlir,
 nest_records_refusals.mlir, nest_records_belts.mlir, nest_records_driven.mlir,
 nest_records_driven_refusals.mlir, for scf.for nests nest_records_scf.mlir and
 nest_records_scf_refusals.mlir, for scf.while nests nest_records_while.mlir and
@@ -33,127 +34,55 @@ import signal
 import subprocess
 import sys
 
-G = "lib/Systolic/Transforms/NestRecordGate.cpp"
-P = "lib/Systolic/Transforms/AffineMatmulToSystolic.cpp"
-R = "lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp"
+C = "lib/Systolic/Transforms/NestRecordChecks.cpp"
+D = "lib/Systolic/Transforms/RecordDrivenLowering.cpp"
 T = "lib/Systolic/Transforms/MatmulTileLowering.cpp"
 B = "lib/Systolic/Transforms/NestBinding.cpp"
 L = "lib/Systolic/Transforms/NestRecordLowering.cpp"
 
 MUTANTS = [
     # Reading the file.
-    ("the format not checked", G, "    if (!schema || *schema != kNestRecordSchema) {\n", "    if (!schema) {\n"),
-    ("two objects of one function read", G, "    if (!out.functions.try_emplace(*name, function).second) {\n",
+    ("the format not checked", C, "    if (!schema || *schema != kNestRecordSchema) {\n", "    if (!schema) {\n"),
+    ("two objects of one function read", C, "    if (!out.functions.try_emplace(*name, function).second) {\n",
      "    if (!out.functions.try_emplace(*name, function).second && false) {\n"),
-    ("a nest with no number read", G, "      if (!ordinal || *ordinal < 0) {\n", "      if (!ordinal && false) {\n"),
-    ("two records of one nest read", G, "      if (!byOrdinal.try_emplace((unsigned)*ordinal, nest).second) {\n",
+    ("a nest with no number read", C, "      if (!ordinal || *ordinal < 0) {\n", "      if (!ordinal && false) {\n"),
+    ("two records of one nest read", C, "      if (!byOrdinal.try_emplace((unsigned)*ordinal, nest).second) {\n",
      "      if (!byOrdinal.try_emplace((unsigned)*ordinal, nest).second && false) {\n"),
     # The record: about this nest of this input.
-    ("the number of roots not compared", G, "  if (recordRoots->size() != roots->roots.size())\n",
+    ("the number of roots not compared", C, "  if (recordRoots->size() != roots->roots.size())\n",
      "  if (recordRoots->size() < roots->roots.size())\n"),
-    ("a root of the function not compared", G,
+    ("a root of the function not compared", C,
      "    if (!same)\n      return refuse(\"root \" + std::to_string(id) +",
      "    if (false)\n      return refuse(\"root \" + std::to_string(id) +"),
-    ("a claim to authorize read", G, "  if (*functionAuthorizes || *authorizes)\n", "  if (false)\n"),
-    ("the binding's scheme not compared", G, "  if (*scheme != kNestBindingScheme)\n", "  if (false)\n"),
-    ("the binding not compared", G, "  if (*sha != nest->binding->sha256)\n", "  if (false)\n"),
-    ("the index width not compared", G, "  if (*width != (int64_t)indexWidth)\n", "  if (false)\n"),
+    ("a claim to authorize read", C, "  if (*functionAuthorizes || *authorizes)\n", "  if (false)\n"),
+    ("the binding's scheme not compared", C, "  if (*scheme != kNestBindingScheme)\n", "  if (false)\n"),
+    ("the binding not compared", C, "  if (*sha != nest->binding->sha256)\n", "  if (false)\n"),
+    ("the index width not compared", C, "  if (*width != (int64_t)indexWidth)\n", "  if (false)\n"),
     # The record: complete and verified.
-    ("the status not read", G, "  if (*status != \"VERIFIED\" && !viewsUnmapped) {\n", "  if (false) {\n"),
-    ("the ordered fold not read", G, "  if (!*orderedFold)\n", "  if (false)\n"),
-    ("the refusals not read", G, "  if (!refusals->empty() && !viewsUnmapped)\n    return refuse(\"the record has refusals\");\n",
-     "  if (false)\n    return refuse(\"the record has refusals\");\n"),
+    ("the ordered fold not read", C, "  if (!*orderedFold)\n", "  if (false)\n"),
     # Stage 3: a record VERIFIED but for the affine closed forms of its views.
-    ("unmapped views read without record-driven", G,
-     "  if (unmappedViews && *status == \"VERIFIED_NOT_MAPPED\" && !refusals->empty()) {\n",
-     "  if (*status == \"VERIFIED_NOT_MAPPED\" && !refusals->empty()) {\n"),
-    ("a refusal of another kind taken for an unmapped view", G,
-     "      if (!text || !isUnmappedViewRefusal(*text))\n        viewsUnmapped = false;\n",
-     "      if (!text)\n        viewsUnmapped = false;\n"),
-    ("no proposed closed form not recognized", G,
+    ("no proposed closed form not recognized", C,
      "    if (text == (\"the view of \" + name + \" has no proposed closed form\").str())\n      return true;\n",
      "    if (false)\n      return true;\n"),
-    ("a dimension that is not affine not recognized", G,
+    ("a dimension that is not affine not recognized", C,
      "    if (rest.consume_front((\" of the view of \" + name + \" is not affine: \").str()))\n      return true;\n",
      "    if (false)\n      return true;\n"),
-    ("any refusal taken for an unmapped view", G, "  return false;\n}\n\n/// The research tool's names of the fast-math flags",
+    ("any refusal taken for an unmapped view", C, "  return false;\n}\n\n/// The research tool's names of the fast-math flags",
      "  return true;\n}\n\n/// The research tool's names of the fast-math flags"),
-    ("the scope not read", G, "  if (!scope->empty())\n", "  if (false)\n"),
-    ("Theorem 13's tier not read", G, "  if (*t13Status != \"VERIFIED\" || *t13Tier != \"SYMBOLIC\" || *t13Logical != \"SYMBOLIC\")\n",
-     "  if (*t13Status != \"VERIFIED\")\n"),
-    ("the frame not read", G, "  if (*otherWrites != 0)\n", "  if (false)\n"),
-    ("a domain that is no box read", G, "  if (!*box || *guard != \"true\")\n", "  if (false)\n"),
-    # The record: in agreement with the recognizer.
-    ("M, N and K not compared", G, "    if (*extent != dense->extent[axis])\n", "    if (false)\n"),
-    ("the loop of a coordinate not compared", G, "    if (!level || *level != (int64_t)dense->sourceDim[axis])\n",
-     "    if (!level)\n"),
-    ("the number of levels not compared", G, "  if (levels->size() != 3)\n", "  if (levels->size() < 3)\n"),
-    ("a level not compared", G,
-     "    if (expected >= 3 || *axis != kAxisName[expected] || *descending ||\n"
-     "        *lower != band[l].getConstantLowerBound() || *upper != band[l].getConstantUpperBound())\n",
-     "    if (expected >= 3)\n"),
-    ("an operand's root not compared", G, "    if (*rootNumber != (int64_t)rootOf[index])\n", "    if (false)\n"),
-    ("a view not proved read", G, "    if (!*proved)\n", "    if (false)\n"),
-    ("the number of dimensions not compared", G, "    if (dimensions->size() != 2)\n", "    if (dimensions->size() < 2)\n"),
-    ("a dimension of a view not compared", G,
-     "          *level != (int64_t)dense->sourceDim[operand.roles[role]] || *coefficient != mine.scale ||\n"
-     "          *constant != mine.offset)\n",
-     "          *level != (int64_t)dense->sourceDim[operand.roles[role]])\n"),
-    ("the element type not compared", G, "  if (*element != myElement)\n", "  if (false)\n"),
-    ("the update's operations not compared", G, "  if (*reduction != \"fadd\" || *multiply != \"fmul\" || *sites != 1 || !*sitesAgree)\n",
-     "  if (false)\n"),
-    ("the accumulator's place not compared", G, "  if (*first != accumulatorFirst)\n", "  if (false)\n"),
-    ("the flags not compared", G, "  if (recordReduction != myReduction || recordMultiply != myMultiply)\n", "  if (false)\n"),
-    ("a flag that is no string read", G, "  if (!wellFormed)\n    return refuse(\"the record is incomplete: a flag is no string\");\n",
-     "  if (false)\n    return refuse(\"the record is incomplete: a flag is no string\");\n"),
-    ("the source's flag not compared", G, "  if (!sourceFlag || *sourceFlag != reassoc)\n", "  if (!sourceFlag)\n"),
-    ("a separation the record does not use read", G, "    if (!*used)\n      continue;\n", "    if (false)\n      continue;\n"),
-    ("a proof between two arguments read", G, "      if (roots->roots[*a].argument && roots->roots[*b].argument)\n",
-     "      if (false)\n"),
-    ("a separation of no known kind read", G, "    if (*kind != \"assumption\")\n", "    if (false)\n"),
-    ("an assumption the alias gate does not check read", G,
-     "    if (!is(rootOf[0], rootOf[2]) && !is(rootOf[1], rootOf[2]))\n", "    if (false)\n"),
-    # The record: about a nest of the shape it describes (nest_records_belts.mlir).
-    ("batch loops read", G,
-     "  if (dense->numBatchDims || !matmul.demotedLoops.empty() || !matmul.reductionBatchLoops.empty())\n",
-     "  if (false)\n"),
-    ("an assignment read", G, "  if (!matmul.accumulates)\n", "  if (false)\n"),
-    ("a band of other than three loops read", G, "  if (band.size() != 3)\n", "  if (false)\n"),
-    ("bounds that are no constants, or a step other than 1, read", G,
-     "    if (!loop.hasConstantLowerBound() || !loop.hasConstantUpperBound() || loop.getStepAsInt() != 1)\n",
-     "    if (false)\n"),
-    ("a coordinate that is no loop's counter read", G, "    if (!unit)\n", "    if (false)\n"),
-    ("a view the record does not compare read", G,
-     "    if (layout.general || layout.roleDim[0] < 0 || layout.roleDim[1] < 0 || type.getRank() != 2 ||\n"
-     "        layout.hasBatchTerms(0) || layout.hasBatchTerms(1) || operand.symbolic)\n",
-     "    if (false)\n"),
-    # The pass's entry (P) and the records mode it hands over to (R).
-    ("the option not read", P, "    if (!nestRecords.empty()) {\n      runWithNestRecords();\n",
-     "    if (false) {\n      runWithNestRecords();\n"),
-    ("the gate's refusal ignored", R, "      if (!decision.agrees) {\n", "      if (false) {\n"),
-    ("the other paths taken with records", R,
-     "    if (generalAffine || kernelCosetOffload || certifiedOffloadFirst || commonFiberOffload || fpDistribute) {\n",
-     "    if (false) {\n"),
-    ("the index width taken as 16", R,
-     "        DataLayout(module).getTypeSizeInBits(IndexType::get(module.getContext())).getFixedValue();\n",
-     "        16;\n"),
-    # Stage 3: the option (the pass's entry and the mode), the alias gate, the floating-point
-    # policy, the emission.
-    ("record-driven not read", R, "    if (recordDriven)\n      module.walk(", "    if (false)\n      module.walk("),
-    ("record-driven taken without records", P, "    if (recordDriven && nestRecords.empty()) {\n", "    if (false) {\n"),
-    ("the alias gate of the lowering from records not read", R,
+    ("the scope not read", C, "  if (!scope->empty())\n", "  if (false)\n"),
+    ("the frame not read", C, "  if (*otherWrites != 0)\n", "  if (false)\n"),
+    # The lowering from records (D): the alias gate, the floating-point policy, the emission.
+    ("the alias gate of the lowering from records not read", D,
      "      if (!provablyDisjointFromOutput(operand, C, assumeNoAlias)) {\n", "      if (false) {\n"),
-    ("the floating-point policy of the lowering from records not read", R,
+    ("the floating-point policy of the lowering from records not read", D,
      "    if (!g.reassoc && !allowFpReassociation) {\n", "    if (false) {\n"),
-    ("the table budget option ignored", R, "*records, bound, loop, indexWidth, recordTableBudget, why);",
-     "*records, bound, loop, indexWidth, mlir::systolic::kDefaultRecordTableBudget, why);"),
     # The tables' emission is MatmulTileLowering.cpp's (T): the gather inside
-    # materializeTableOperands, the scatter asked for by the lowering (R) and made by
+    # materializeTableOperands, the scatter asked for by the lowering (D) and made by
     # scatterTableResult (T).
     ("the operands not gathered", T,
      "    copyByTable(builder, loc, table[x], flat[x], matrix[x], operands[x].shape, /*scatter=*/false);\n",
      "    (void)x;\n"),
-    ("C not scattered back", R, "      scatterTableResult(builder, loc, tables);\n", ""),
+    ("C not scattered back", D, "      scatterTableResult(builder, loc, tables);\n", ""),
     ("the scatter of C emits nothing", T,
      "  copyByTable(builder, loc, tables.table[2], tables.flat[2], tables.matrix[2], tables.shape[2],\n"
      "              /*scatter=*/true);\n", ""),
@@ -391,10 +320,6 @@ MUTANTS = [
 # Not run: a check whose condition never holds once the checks before it have passed, for any
 # input, records edited by hand included.
 EQUIVALENT = [
-    ("the lowering's own reassoc fact not compared", G, "  if (reassoc != matmul.reductionMayReassociate)\n",
-     "with an accumulation, which a check before it requires, the recognizer's reductionMayReassociate is the "
-     "reassoc bit of the flags of the addition the GEMM stores, the very arith.addf this gate reads, and "
-     "flagNames lists that bit as reassoc whatever other bits are set (fast included): the two never differ"),
     ("another use of a value of the update read", L, "    if (!op->getResult(0).hasOneUse())\n",
      "the checks before it admit exactly three loads, one multiplication and one addition of f32 values and one "
      "store, the product of two loads other than the accumulator's, the sum of the product and the accumulator, "

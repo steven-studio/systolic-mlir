@@ -1,18 +1,15 @@
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_while.json record-driven=true report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_while.json record-driven=true" | FileCheck %s --check-prefix=TILES
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_while.json record-driven=true" --lower-systolic-matmul-tile-to-fpga=async=true | FileCheck %s --check-prefix=ASYNC
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_while.json record-driven=true" --lower-systolic-matmul-tile-to-fpga | FileCheck %s --check-prefix=SYNC
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records_while.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=STAGE2 --allow-empty
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=OFF --allow-empty
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="report=true" | FileCheck %s --check-prefix=OFFIR --implicit-check-not=systolic.matmul_tile
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_while.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_while.json" | FileCheck %s --check-prefix=TILES
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_while.json" --lower-systolic-matmul-tile-to-fpga=async=true | FileCheck %s --check-prefix=ASYNC
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records_while.json" --lower-systolic-matmul-tile-to-fpga | FileCheck %s --check-prefix=SYNC
 //
 // GEMMs written with scf.while, lowered from their records (stage 3 of
 // docs/GENERALIZED_GEMM_SCOPE.md, on scf.while loops). Each scf.while is a counting loop: it
 // carries one value, its counter, from a constant; its before region compares the counter with
 // a constant and hands it on with scf.condition; its after region, whose argument is the
 // counter the body reads, yields counter + 1. Some nests mix scf.while with scf.for and
-// affine.for. The production recognizer reads affine loops only and finds no GEMM here; the
-// research recognizer verifies the nests, and the lowering takes them from their records as it
+// affine.for. The recognizer that wrote the records verifies the nests, and the lowering
+// takes them from their records as it
 // takes for loops (Systolic/NestRecordLowering.h): by the record's closed forms of the views,
 // each checked against the nest's own index arithmetic, or, where the research has no affine
 // closed form, by tables of the nest's addresses. The first three functions are one GEMM written
@@ -28,8 +25,7 @@
 // nest_records_while_refusals.mlir has the refusals.
 //
 // Nest by nest in program order: formulas, tables, and the refusal of the floating-point
-// policy. Nothing is lowered by the production recognizer here.
-// REMARK-NOT: affine GEMM
+// policy.
 // REMARK: remark: GEMM 16x8x12 of nest 0 of whl_gemm lowered from its record as 5 exact region(s) (formulas:
 // REMARK: remark: GEMM 16x8x12 of nest 0 of whl_twin_scf lowered from its record as 5 exact region(s) (formulas:
 // REMARK: remark: GEMM 16x8x12 of nest 0 of whl_twin_affine lowered from its record as 5 exact region(s) (formulas:
@@ -257,20 +253,6 @@
 // SYNC-LABEL: func.func @whl_strict(
 // SYNC-NOT: llvm.call
 //
-// Without record-driven nothing is lowered (no nest here is the production recognizer's), with
-// the records or without them, and the scf.while nests stay as written.
-// STAGE2-NOT: remark:
-// OFF-NOT: remark:
-// OFFIR-LABEL: func.func @whl_gemm(
-// OFFIR: scf.while
-// OFFIR: scf.condition
-// OFFIR: scf.while
-// OFFIR: scf.while
-// OFFIR: scf.yield
-// OFFIR-LABEL: func.func @whl_for_while_for(
-// OFFIR: scf.for
-// OFFIR: scf.while
-// OFFIR: scf.for
 func.func @whl_gemm(%a: memref<16x12xf32>, %b: memref<12x8xf32>, %c: memref<16x8xf32> {llvm.noalias}) {
   %ilo0 = arith.constant 0 : index
   %ihi0 = arith.constant 16 : index

@@ -4,9 +4,7 @@
 // RUN: %nestreport %s --function=mmi --index-bit-width=16 --max-level=1 --candidates-per-group=1 --rlimit=2000000 --timeout-ms=20000 --authorize="roots 1 and 2 are separate" | FileCheck %s --check-prefix=ALIAS
 // Stage 1 of docs/GENERALIZED_GEMM_SCOPE.md, case A: one product over a constant box. The
 // record gives what a partitioner reads: M, N and K, which loop is I, J and K, each
-// operand's root and view, and the update. test/fuzz/nest_affine_compare.py compares these
-// fields, for every function of this file, with what the production affine recognizer
-// reports for the same text.
+// operand's root and view, and the update.
 //
 // In binary32 with reassoc on the accumulation. The ordered fold is verified, which is one
 // statement; the source permits another order by its flag, which is another, and no proof:

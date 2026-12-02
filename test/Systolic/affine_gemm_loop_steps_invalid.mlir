@@ -1,9 +1,8 @@
 // A loop step of zero or below is not an affine.for at all: the IR verifier
-// rejects it before any pass runs. The recognizer (normalizeLogicalCoordinates,
-// getDenseLogicalGemm) therefore only ever sees steps > 0 -- for which a loop
-// with upper <= lower is exactly a loop that runs zero times -- and a C loop
-// that counts down reaches it as an ascending ordinal loop (see
-// affine_gemm_loop_steps.mlir and test/CFront/downward.c).
+// rejects it before any pass runs. The lowering from records therefore only
+// ever sees steps > 0 -- for which a loop with upper <= lower is exactly a
+// loop that runs zero times -- and a C loop that counts down reaches it as an
+// ascending ordinal loop (see test/CFront/downward.c).
 //
 // RUN: systolic-opt -split-input-file -verify-diagnostics %s
 

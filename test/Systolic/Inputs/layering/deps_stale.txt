@@ -1,12 +1,27 @@
-lib/Systolic/Transforms/CMakeFiles/obj.MLIRSystolicTransforms.dir/GeneralizedMatmulToSystolic.cpp.o: #deps 7, deps mtime 1763500000000000000 (STALE)
-    /src/lib/Systolic/Transforms/GeneralizedMatmulToSystolic.cpp
-    /src/include/Systolic/GeneralizedMatmulToSystolic.h
-    /src/include/Systolic/AffineMatmulAnalysis.h
-    /opt/llvm/include/mlir/Dialect/Arith/IR/ArithAttributes.h
+lib/Systolic/Transforms/CMakeFiles/obj.MLIRSystolicTransforms.dir/RecordDrivenLowering.cpp.o: #deps 5, deps mtime 1763500000000000000 (VALID)
+    /src/lib/Systolic/Transforms/RecordDrivenLowering.cpp
+    /src/include/Systolic/RecordDrivenLowering.h
+    /src/include/Systolic/NestRecordChecks.h
     /opt/llvm/include/mlir/Dialect/Bufferization/IR/Bufferization.h
-    /opt/llvm/include/mlir/IR/SymbolTable.h
+    /opt/llvm/include/mlir/Dialect/Arith/IR/ArithAttributes.h
+
+lib/Systolic/Transforms/CMakeFiles/obj.MLIRSystolicTransforms.dir/LowerFromRecords.cpp.o: #deps 2, deps mtime 1763500000000000000 (VALID)
+    /src/lib/Systolic/Transforms/LowerFromRecords.cpp
+    /opt/llvm/include/mlir/Dialect/MemRef/IR/MemRef.h
+
+lib/Systolic/Transforms/CMakeFiles/obj.MLIRSystolicTransforms.dir/FrontendHandoff.cpp.o: #deps 1, deps mtime 1763500000000000000 (VALID)
+    /src/lib/Systolic/Transforms/FrontendHandoff.cpp
+
+lib/Systolic/Transforms/CMakeFiles/obj.MLIRSystolicTransforms.dir/NestRecordChecks.cpp.o: #deps 1, deps mtime 1763500000000000000 (STALE)
+    /src/lib/Systolic/Transforms/NestRecordChecks.cpp
+
+lib/Systolic/Transforms/CMakeFiles/obj.MLIRSystolicTransforms.dir/NestRecordLowering.cpp.o: #deps 2, deps mtime 1763500000000000000 (VALID)
+    /src/lib/Systolic/Transforms/NestRecordLowering.cpp
     /opt/llvm/include/mlir/Dialect/Affine/IR/AffineOps.h
 
 lib/Systolic/Transforms/CMakeFiles/obj.MLIRSystolicTransforms.dir/MatmulTileLowering.cpp.o: #deps 2, deps mtime 1763500000000000000 (VALID)
     /src/lib/Systolic/Transforms/MatmulTileLowering.cpp
     /opt/llvm/include/mlir/Dialect/MemRef/IR/MemRef.h
+
+lib/Systolic/Transforms/CMakeFiles/obj.MLIRSystolicTransforms.dir/SystolicTilePlan.cpp.o: #deps 1, deps mtime 1763500000000000000 (VALID)
+    /src/lib/Systolic/Transforms/SystolicTilePlan.cpp

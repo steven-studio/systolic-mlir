@@ -1,4 +1,4 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
 // GEMMs whose C the asynchronous runtime cannot address in place, compiled
 // with --submission async: rows written backwards (C[11 - i][j], a view with
@@ -7,29 +7,37 @@
 // array, row stride 1 < n = 3), and a reversed GEMM after a forward one in
 // the same function. fpga_tile_submit refuses ldc < n, so such a view is
 // staged in one contiguous buffer per GEMM: every submit carries a positive
-// ldc constant, every GEMM runs on the (mocked) FPGA -- none falls back to
-// the CPU, which would also discard the forward GEMM of the same function --
-// and the results equal clang's bit for bit. (A forward view at an offset,
-// @offset_c, is the direct-path control.) On the software runtime model
-// (NOT the FPGA).
+// ldc constant, every offloaded GEMM runs on the (mocked) FPGA -- none falls
+// back to the CPU, which would also discard the forward GEMM of the same
+// function -- and the results equal clang's bit for bit. (A forward view at
+// an offset, @offset_c, is the direct-path control.) One of them is not
+// offloaded: the rows backwards per batch (batch_rev) have a record, and the
+// lowering leaves the nest, since it does not read that index of C as an
+// affine form of the nest's loops; it runs on the CPU as written, GEMM #2. On
+// the software runtime model (NOT the FPGA).
 //
-// RUN: %systolic-cc --submission async --fp-reassociation --verify %s -o %t > /dev/null 2>&1
+// The records are Inputs/async_views.json, as gemm-opt writes them of this
+// file (Inputs/README.md).
+//
+// RUN: %systolic-cc --nest-records %S/Inputs/async_views.json --submission async --fp-reassociation --verify %s -o %t > /dev/null 2>&1
 // RUN: not grep -q 'arith.constant -[0-9]* : i32' %t.systolic/50-fpga.mlir
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t > %t.out 2> %t.err
 // RUN: FileCheck %s --check-prefix=MOCK --input-file=%t.out --match-full-lines
+// RUN: FileCheck %s --check-prefix=REMARKS --input-file=%t.systolic/20-remarks.txt
 // RUN: FileCheck %s --check-prefix=VERIFY --input-file=%t.err
 // RUN: %host-cc -std=c11 %s -o %t.cpu
 // RUN: %t.cpu > %t.cpu.out
 // RUN: grep -v '^\[systolic-cc\]' %t.out | diff %t.cpu.out -
 //
 // MOCK:      [systolic-cc] FPGA Executed: GEMM #1
-// MOCK-NEXT: [systolic-cc] FPGA Executed: GEMM #2
+// MOCK-NEXT: [systolic-cc] CPU Executed: GEMM #2
 // MOCK-NEXT: [systolic-cc] FPGA Executed: GEMM #3
 // MOCK-NEXT: [systolic-cc] FPGA Executed: GEMM #4
 // MOCK-NEXT: [systolic-cc] FPGA Executed: GEMM #5
 // MOCK-NEXT: [systolic-cc] FPGA Executed: GEMM #6
-// VERIFY-COUNT-5: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
+// VERIFY-COUNT-4: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY-NOT: MISMATCH
+// REMARKS: remark: GEMM not lowered from its record: nest 0 of batch_rev__systolic_kernel: the nest reads C at an index the lowering cannot read as an affine form of its loops
 
 #include <stdio.h>
 

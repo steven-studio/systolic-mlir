@@ -1,0 +1,2 @@
+add_mlir_dialect_library(MLIRSystolicTransforms RecordDrivenLowering.cpp LowerFromRecords.cpp)
+add_mlir_dialect_library(MLIRSystolicLegacyFrontend AffineMatmulAnalysis.cpp)

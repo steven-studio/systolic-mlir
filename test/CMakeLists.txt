@@ -21,7 +21,6 @@ configure_lit_site_cfg(
 
 set(SYSTOLIC_TEST_DEPENDS
   systolic-opt
-  systolic-backend-link
   systolic-translate
   systolic-cost
   systolic-cfront

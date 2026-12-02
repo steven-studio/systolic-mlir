@@ -9,12 +9,25 @@
  *  1. systolic-cfront (clang 24 -ast-dump=json) translates every function
  *     inside the supported C subset to MLIR; the others (main, I/O, anything
  *     outside the subset) are reported as notes and stay C.
- *  2. --affine-matmul-to-systolic -- the existing GEMM recognition and exact
- *     Affine Partitioning over the systolic.device fleet -- decides which of
- *     them hold a GEMM it can lower; its remarks say why the others do not.
- *  3. Those functions ("offloaded") go through the existing pipeline:
- *     scheduled systolic.matmul_tile -> --lower-systolic-matmul-tile-to-fpga
- *     -> --systolic-runtime-to-llvm -> mlir-translate -> llc.
+ *  2. gemm-opt, the recognizer of the separate project gemm-opt-mlir, run as
+ *     an executable and never linked, says which loop nests are GEMMs and
+ *     proves it. Two things come from it. The records: what it verified of
+ *     each loop nest of each translated function (10-nest-records.json, the
+ *     interchange file generalized-gemm-nest/2). The hand-off: its systolic
+ *     target's verdict on each nest's contract, `accepted` or `refused` with
+ *     every reason (gemm-opt --target=systolic on those records,
+ *     15-handoff.txt).
+ *  3. --systolic-lower-from-records, the backend's lowering, lowers a nest
+ *     to scheduled systolic.matmul_tile regions over the systolic.device
+ *     fleet where the hand-off accepts it and its record passes the
+ *     lowering's own checks: the record by itself and its binding to the
+ *     nest in front of it, the nest's own index arithmetic against the
+ *     record's views, the alias gate, the floating-point policy. Each of the
+ *     two can only refuse; a nest either refuses stays on the host, and its
+ *     remark says why. No recognizer is run or linked here. The functions
+ *     with a lowered nest ("offloaded") go on through
+ *     --lower-systolic-matmul-tile-to-fpga -> --systolic-runtime-to-llvm ->
+ *     mlir-translate -> llc.
  *  4. The rest of the program is compiled by clang 24 as written, except that
  *     each offloaded function's definition is renamed NAME__systolic_reference
  *     (a prototype of NAME takes its place).
@@ -47,58 +60,48 @@
  *     wait per GEMM (--submission auto, the default; sync keeps one
  *     synchronous call per tile, async insists and is refused elsewhere).
  *
- * The Generalized GEMM fallback (docs/GENERALIZED_GEMM_SCOPE.md, "The
- * fallback in systolic-cc"), on by default: the front end gives array
- * parameters written with a leading bound their static extent and takes
- * subscripts E % C (systolic-cfront --static-extents --modulo-subscripts);
- * after the first GEMM lowering, the research tool
- * generalized-gemm-nest-report, when it is found, writes the records of the
- * functions with a GEMM site that lowering left (10-nest-records.json; not
- * run without --fp-reassociation, since nothing it verifies could then be
- * lowered); and --affine-matmul-to-systolic runs again with
- * generalized-fallback: every path of the pass first, then each nest left as
- * it was, in which the recognizer finds no GEMM, lowered from its record. A
- * nest neither takes stays on the host. The tool is a separate executable, never linked: --nest-report PATH,
- * else SYSTOLIC_NEST_REPORT, else the one the build was configured with
- * (-DSYSTOLIC_NEST_REPORT), else generalized-gemm-nest-report next to this
- * program, in the build's bin/, or on PATH; when none is found, or it fails,
- * the fallback is skipped (a note with --explain) and the compile goes on as
- * without it. --nest-records FILE reads records made beforehand instead of
- * running the tool. With it, by default, one level of gather is admitted:
- * the front end takes a read-only one-dimensional integer array as the
- * leading subscript of an array only read, A[dp[i]][k] (systolic-cfront
- * --gather-subscripts, with the bound of A written as a literal), and the
- * tool verifies such nests (--admit-gather). The shim checks at every call
- * that the entries of dp the nest reads are rows of A, and runs the
- * function as written otherwise. --no-admit-gather turns that off, and the
- * fallback is what it was before it.
+ * The records. The front end gives array parameters written with a leading
+ * bound their static extent and takes subscripts E % C (systolic-cfront
+ * --static-extents --modulo-subscripts): a record is of static extents.
+ * gemm-opt then runs once per translated function, each run within
+ * SYSTOLIC_CC_GEMM_OPT_TIMEOUT seconds (default 300) and each of its solver
+ * queries within 30 s; a function it fails on or runs out of time on has no
+ * record, and stays on the host (a note with --explain). A claim it cannot
+ * make is refused by the lowering, never assumed. --nest-records FILE reads
+ * records made beforehand (as `gemm-opt FILE.mlir` writes them) instead; the
+ * hand-off is made of them all the same.
+ *
+ * gemm-opt is --gemm-opt PATH, else SYSTOLIC_GEMM_OPT, else the one the
+ * build was configured with (-DSYSTOLIC_GEMM_OPT), else gemm-opt next to
+ * this program, in the build's bin/, or on PATH. Without it nothing can be
+ * handed off and the compile fails (exit 2), unless the program has no
+ * function inside the C subset, which needs none.
+ *
  * Also by default, an array that is written may be subscripted by any integer
  * expression of the counters, through read-only integer tables at any depth
  * (systolic-cfront --scatter-subscripts, with the bound of the array and of
  * every table written as a literal): C[dp1[dp2[i]]][j], C[(3 * i + 1) % 16][j],
- * C[f(i, j)][g(i, j)]. The pass lowers such a nest by a closed-form inverse
- * when its rows are a bijection (a i + b) mod M, else by a scatter-add through
- * a run-time inverse map. The shim evaluates the subscripts at every call and
+ * C[f(i, j)][g(i, j)]. Whether such a nest is offloaded is the record's and
+ * the lowering's to say. The shim evaluates the subscripts at every call and
  * runs the function as written unless every target is inside the array.
  * --no-general-scatter turns that off.
- * --no-generalized-gemm compiles as before the fallback
- * existed: no front-end option, no records, the pass without them.
  *
- * --records-only: the backend alone. No recognizer of this project is run:
- * every loop nest is lowered from its verified record and from nothing else
- * (--systolic-lower-from-records in place of --affine-matmul-to-systolic),
- * and a nest with no record that passes stays on the host. The records are
- * --nest-records FILE (as `gemm-opt` writes them), or else the ones the
- * records tool makes of every function before the lowering; with neither
- * the compile fails. Not the default: without the option nothing changes.
- * --allow-scalar-elementwise-offload, with --records-only: an element-wise
- * nest is offloaded too. Where every loop of a nest is a batch loop of its
- * record (C[i][j] += A[i][j] * B[i][j], or indices no two of which separate
- * the factors), every iteration is one multiply-accumulate, and the lowering
+ * --allow-scalar-elementwise-offload: an element-wise nest is offloaded
+ * too. Where every loop of a nest is a batch loop of its record
+ * (C[i][j] += A[i][j] * B[i][j], or indices no two of which separate the
+ * factors), every iteration is one multiply-accumulate, and the lowering
  * runs it as a GEMM of 1 x 1 x 1 once per iteration, in the nest's order
- * (the pass's scalar-elementwise=true). Off by default: such a nest has no
- * reduction for an array to run and costs one invocation per iteration, so
- * it stays on the host.
+ * (gemm-opt's option of the same name, and the pass's
+ * scalar-elementwise=true). Off by default: such a nest has no reduction
+ * for an array to run and costs one invocation per iteration, so it stays
+ * on the host.
+ *
+ * --records-only is accepted and changes nothing: lowering from records is
+ * the one pipeline there is. The recognizer of affine GEMM nests that this
+ * project had (the legacy frontend) is gone, and its options with it:
+ * --no-generalized-gemm, --no-reduction-batches, --fp-distribute,
+ * --no-admit-gather, --nest-report and their positive spellings are refused
+ * with that said (exit 2).
  *
  * The compiler prints only errors, unless --explain (what it offloads and
  * why not).
@@ -283,15 +286,10 @@ typedef struct {
   long k_max_8x8, k_max_4x4;
   int verify;
   int fp_reassociation;         /* --fp-reassociation */
-  int no_reduction_batches;     /* --no-reduction-batches */
-  int fp_distribute;            /* --fp-distribute */
-  int no_generalized;           /* --no-generalized-gemm */
-  int records_only;             /* --records-only */
   int scalar_elementwise;       /* --allow-scalar-elementwise-offload */
-  int no_admit_gather;          /* --no-admit-gather */
   int no_general_scatter;       /* --no-general-scatter */
   const char *nest_records;     /* --nest-records FILE */
-  const char *nest_report;      /* --nest-report PATH */
+  const char *gemm_opt;         /* --gemm-opt PATH */
   double verify_rtol;
   strvec defines, includes;
   const char *self_dir;        /* where this executable is: systolic-cfront */
@@ -301,6 +299,7 @@ typedef struct {
   const options *a;
   FILE *commands;
   char error[3 * PATH_MAX];
+  int toolchain;               /* the error is of the tool chain: exit 2 */
 } driver;
 
 static char *kpath(driver *d, const char *name) {
@@ -442,11 +441,10 @@ static long tiles_of(const char *mlir, const char *symbol) {
   return count < 0 ? 0 : count;
 }
 
-/* The pass's own reason for a function's nests: the first "not lowered"
+/* The lowering's own reason for a function's nests: the first "not lowered"
    remark whose line lies in the function's definition. */
 static char *remark_reason(const char *remarks, long first, long last) {
-  static const char marker[] =
-      ": remark: affine GEMM not lowered to systolic.matmul_tile: ";
+  static const char marker[] = ": remark: GEMM not lowered from its record: ";
   for (const char *m = strstr(remarks, marker); m; m = strstr(m + 1, marker)) {
     /* ":LINE:COL" right before the marker */
     const char *p = m;
@@ -1227,34 +1225,31 @@ static void add_frontend_flags(strvec *v, const options *a) {
   add_flags(v, a);
   if (a->fp_reassociation)
     push(v, "--fp-reassociation");
-  /* The Generalized GEMM fallback reads records only of static extents, and
-     its tables lower subscripts the affine recognizer has no view of. */
-  if (!a->no_generalized) {
-    push(v, "--static-extents");
-    push(v, "--modulo-subscripts");
-    if (!a->no_admit_gather)
-      push(v, "--gather-subscripts");
-    if (!a->no_general_scatter)
-      push(v, "--scatter-subscripts");
-  }
+  /* A record is of static extents, and the lowering's tables take subscripts
+     that have no closed form. (No --gather-subscripts: gemm-opt admits no
+     gathered row, so a function with one stays C.) */
+  push(v, "--static-extents");
+  push(v, "--modulo-subscripts");
+  if (!a->no_general_scatter)
+    push(v, "--scatter-subscripts");
 }
 
-/* The research tool that writes the records of loop nests: a separate
-   executable (never linked into this build). NULL when none is found. */
-static const char *find_nest_report(const options *a) {
-  if (a->nest_report)
-    return access(a->nest_report, X_OK) == 0 ? a->nest_report : NULL;
-  const char *env = getenv("SYSTOLIC_NEST_REPORT");
+/* gemm-opt, the recognizer of gemm-opt-mlir: a separate executable, never
+   linked into this build. NULL when none is found. */
+static const char *find_gemm_opt(const options *a) {
+  if (a->gemm_opt)
+    return access(a->gemm_opt, X_OK) == 0 ? a->gemm_opt : NULL;
+  const char *env = getenv("SYSTOLIC_GEMM_OPT");
   if (env && *env)
     return access(env, X_OK) == 0 ? env : NULL;
-#ifdef SYSTOLIC_DEFAULT_NEST_REPORT
-  /* the one this build was configured with (-DSYSTOLIC_NEST_REPORT) */
-  if (SYSTOLIC_DEFAULT_NEST_REPORT[0] &&
-      access(SYSTOLIC_DEFAULT_NEST_REPORT, X_OK) == 0)
-    return SYSTOLIC_DEFAULT_NEST_REPORT;
+#ifdef SYSTOLIC_DEFAULT_GEMM_OPT
+  /* the one this build was configured with (-DSYSTOLIC_GEMM_OPT) */
+  if (SYSTOLIC_DEFAULT_GEMM_OPT[0] &&
+      access(SYSTOLIC_DEFAULT_GEMM_OPT, X_OK) == 0)
+    return SYSTOLIC_DEFAULT_GEMM_OPT;
 #endif
-  const char *places[] = {format("%s/generalized-gemm-nest-report", a->self_dir),
-                          format("%s/bin/generalized-gemm-nest-report", a->build_dir)};
+  const char *places[] = {format("%s/gemm-opt", a->self_dir),
+                          format("%s/bin/gemm-opt", a->build_dir)};
   for (size_t i = 0; i < sizeof places / sizeof *places; ++i)
     if (access(places[i], X_OK) == 0)
       return places[i];
@@ -1263,43 +1258,62 @@ static const char *find_nest_report(const options *a) {
     return NULL;
   char *copy = format("%s", path);
   for (char *dir = strtok(copy, ":"); dir; dir = strtok(NULL, ":")) {
-    char *candidate = format("%s/generalized-gemm-nest-report", dir);
+    char *candidate = format("%s/gemm-opt", dir);
     if (*dir && access(candidate, X_OK) == 0)
       return candidate;
   }
   return NULL;
 }
 
-/* The records of the loop nests of `functions` in `input` for the Generalized
-   GEMM fallback, written to 10-nest-records.json, or NULL when there are none:
-   no tool, or it fails or runs out of time on every function (each failure a
-   note with --explain). The tool runs once per function (--function), each
-   run within SYSTOLIC_CC_NEST_REPORT_TIMEOUT seconds (default 300) and each of
-   its solver queries within 30 s; a claim it cannot make is refused by the
-   pass, never assumed. `roots` is the most memory roots a function has (its
-   array parameters): every pair of them is named separate for the research
-   analysis, which records what each claim rests on. The pass refuses a record
-   that rests on a name other than (A, C) or (B, C), and its own alias check
-   proves those two (llvm.noalias, i.e. restrict) before any lowering, so no
-   name is assumed unchecked. */
-static const char *nest_records(driver *d, const char *input, size_t roots,
-                                const strvec *functions) {
+/* gemm-opt, or NULL with the error said: without it there is no hand-off,
+   and nothing may be lowered. A tool-chain error (exit 2). */
+static const char *need_gemm_opt(driver *d) {
   const options *a = d->a;
-  const char *tool = find_nest_report(a);
+  const char *tool = find_gemm_opt(a);
   if (!tool) {
-    log_note("note: the Generalized GEMM fallback is skipped: "
-             "generalized-gemm-nest-report was not found (--nest-report, "
-             "SYSTOLIC_NEST_REPORT, -DSYSTOLIC_NEST_REPORT, %s, %s/bin or PATH)",
-             a->self_dir, a->build_dir);
-    return NULL;
+    snprintf(d->error, sizeof d->error,
+             "gemm-opt was not found (--gemm-opt, SYSTOLIC_GEMM_OPT, "
+             "-DSYSTOLIC_GEMM_OPT, %s, %s/bin or PATH): a nest is lowered only "
+             "from the record gemm-opt writes of it and where its systolic "
+             "target hands it off", a->self_dir, a->build_dir);
+    d->toolchain = 1;
   }
+  return tool;
+}
+
+/* A file of the keep directory as a pass option's value, or NULL with the
+   error said: an option's value holds no blank, brace or quote. */
+static const char *as_pass_option(driver *d, const char *path) {
+  if (!strpbrk(path, " \t{}\"'"))
+    return path;
+  snprintf(d->error, sizeof d->error,
+           "the path %s cannot be given as a pass option (a blank, a brace or "
+           "a quote in it): choose another --keep-dir", path);
+  return NULL;
+}
+
+/* The records of the loop nests of `functions` in `input`, written to
+   10-nest-records.json; NULL, with the error said, when gemm-opt makes none.
+   gemm-opt runs once per function (--function), each run within
+   SYSTOLIC_CC_GEMM_OPT_TIMEOUT seconds (default 300) and each of its solver
+   queries within 30 s: a function it fails on or runs out of time on has no
+   record (a note with --explain), and the lowering leaves what has no
+   record. `roots` is the most memory roots a function has (its array
+   parameters): every pair of them is named separate for the analysis, which
+   records what each claim rests on. The lowering refuses a record that rests
+   on a name other than (A, C) or (B, C), and its own alias check proves
+   those two (llvm.noalias, i.e. restrict) before any lowering, so no name is
+   assumed unchecked. */
+static const char *gemm_opt_records(driver *d, const char *tool,
+                                    const char *input, size_t roots,
+                                    const strvec *functions) {
   buffer names = {0};
   bprintf(&names, "--authorize=");
   for (size_t x = 0; x < roots; ++x)
     for (size_t y = x + 1; y < roots; ++y)
       bprintf(&names, "%sroots %zu and %zu are separate",
               x == 0 && y == 1 ? "" : ",", x, y);
-  const char *limit = getenv("SYSTOLIC_CC_NEST_REPORT_TIMEOUT");
+  const char *limit = getenv("SYSTOLIC_CC_GEMM_OPT_TIMEOUT");
   buffer merged = {0};
   size_t made = 0;
   bprintf(&merged, "[\n");
@@ -1320,12 +1334,11 @@ static const char *nest_records(driver *d, const char *input, size_t roots,
        are verified too, which is not always the search's first. */
     push(&cmd, "--candidates-per-group=4");
     push(&cmd, "--timeout-ms=30000");
-    if (!a->no_admit_gather)
-      push(&cmd, "--admit-gather");
     result r;
-    if (run(d, &cmd, "generalized-gemm-nest-report", NULL, NULL, &r) != 0) {
-      log_note("note: no Generalized GEMM records of '%s': %s",
-               functions->items[f], d->error);
+    if (run(d, &cmd, "gemm-opt", NULL, NULL, &r) != 0) {
+      log_note("note: no record of '%s': %s%s", functions->items[f], d->error,
+               r.status == 124 ? " (out of time: SYSTOLIC_CC_GEMM_OPT_TIMEOUT)"
+                               : "");
       d->error[0] = 0;
       continue;
     }
@@ -1333,8 +1346,8 @@ static const char *nest_records(driver *d, const char *input, size_t roots,
     const char *open = r.out ? strchr(r.out, '[') : NULL;
     const char *close = r.out ? strrchr(r.out, ']') : NULL;
     if (!open || !close || close < open) {
-      log_note("note: no Generalized GEMM records of '%s': the tool wrote no "
-               "JSON array", functions->items[f]);
+      log_note("note: no record of '%s': gemm-opt wrote no JSON array",
+               functions->items[f]);
       continue;
     }
     ++open;
@@ -1350,41 +1363,48 @@ static const char *nest_records(driver *d, const char *input, size_t roots,
   }
   bprintf(&merged, "\n]\n");
   if (!made) {
-    log_note("note: the Generalized GEMM fallback is skipped: no records were "
-             "made");
+    snprintf(d->error, sizeof d->error,
+             "gemm-opt (%s) made no record of any of the %zu translated "
+             "function(s), so nothing can be lowered (--explain says why for "
+             "each); --nest-records FILE gives records made beforehand", tool,
+             functions->n);
     return NULL;
   }
   const char *out = kpath(d, "10-nest-records.json");
   if (!write_file(out, merged.text, merged.n)) {
-    log_note("note: the Generalized GEMM fallback is skipped: cannot write %s",
-             out);
+    snprintf(d->error, sizeof d->error, "cannot write %s", out);
     return NULL;
   }
   return out;
 }
 
+/* The hand-off of `records` for `input`, written to 15-handoff.txt; NULL,
+   with the error said, when gemm-opt fails. It is what gemm-opt's systolic
+   target says of each nest's contract, one verdict a nest: `accepted`, or
+   `refused` (or `no contract`) with every reason. The lowering reads it
+   (handoff=FILE) and leaves every nest that is not accepted in it, with the
+   reason; what is accepted there it still checks itself. */
+static const char *gemm_opt_handoff(driver *d, const char *tool,
+                                    const char *input, const char *records) {
+  const options *a = d->a;
+  const char *out = kpath(d, "15-handoff.txt");
+  strvec cmd = argv_of(tool, "--target=systolic",
+                       format("--records=%s", records), "--index-bit-width=64",
+                       NULL);
+  if (a->scalar_elementwise)
+    push(&cmd, "--allow-scalar-elementwise-offload");
+  push(&cmd, input);
+  push(&cmd, "-o");
+  push(&cmd, out);
+  result r;
+  if (run(d, &cmd, "the hand-off (gemm-opt --target=systolic)", NULL, NULL,
+          &r) != 0)
+    return NULL;
+  return out;
+}
+
 static int compile(driver *d) {
   const options *a = d->a;
-  /* Internal regression isolation only; not a public command-line switch.
-     Snapshot once so discovery/planning and final lowering cannot disagree. */
-  const char *fast_only = getenv("SYSTOLIC_CC_TEST_FAST_PATH_ONLY");
-  const char *general_affine =
-      fast_only && strcmp(fast_only, "1") == 0 ? "false" : "true";
-  /* The same isolation for Phase 3b-6 (docs/AFFINE_GEMM_MAPPING.md section
-     27): the certified device-job lowering of recognized GEMMs tried before
-     the established fast path. Snapshot once, for both phases. */
-  const char *certified_first =
-      getenv("SYSTOLIC_CC_TEST_CERTIFIED_OFFLOAD_FIRST");
-  const char *certified_opt = certified_first && strcmp(certified_first, "1") == 0
-                                  ? " certified-offload-first=true"
-                                  : "";
-  /* Phase 3b-8 M1 (section 29): the common-fiber offload of reduction-
-     dependent domains, off by default until its dispatch order is approved. */
-  const char *fiber_first = getenv("SYSTOLIC_CC_TEST_COMMON_FIBER_OFFLOAD");
-  const char *fiber_opt = fiber_first && strcmp(fiber_first, "1") == 0
-                              ? " common-fiber-offload=true"
-                              : "";
-  char *test_opts = format("%s%s", certified_opt, fiber_opt);
   char *opt = format("%s/bin/systolic-opt", a->build_dir);
   char *cfront = format("%s/systolic-cfront", a->self_dir);
   char *offload_rt = format("%s/runtime/offload", SYSTOLIC_SOURCE_DIR);
@@ -1466,8 +1486,11 @@ static int compile(driver *d) {
   const json_value *fns = json_get(interface, "functions");
   size_t nfns = json_size(fns);
 
-  /* The records of the program's loop nests, for the Generalized GEMM
-     fallback (NULL: skipped). */
+  /* 2. The records of the program's loop nests and their hand-off: both
+     from gemm-opt. The records are the file given (--nest-records), or else
+     the ones gemm-opt makes now of every translated function; the hand-off
+     is made of them either way. A program with no function inside the
+     subset has no nest to hand off, and needs neither. */
   size_t roots = 0;
   for (size_t f = 0; f < nfns; ++f) {
     const json_value *params = json_get(json_at(fns, f), "params");
@@ -1478,87 +1501,58 @@ static int compile(driver *d) {
     if (memrefs > roots)
       roots = memrefs;
   }
-  /* Records made beforehand (--nest-records) are read from the first
-     lowering on; else the tool runs after it, on the functions with a GEMM
-     site the lowering left, and the lowering runs a second time with them. */
-  const char *records = a->no_generalized ? NULL : a->nest_records;
-  /* --records-only: the records are needed before the one lowering there is.
-     Without a file of them, the tool makes them of every function now. */
-  if (a->records_only && !records) {
-    strvec all = {0};
-    for (size_t f = 0; f < nfns; ++f) {
-      const char *symbol = json_string(json_get(json_at(fns, f), "symbol"), NULL);
-      if (symbol)
-        push(&all, symbol);
-    }
-    records = all.n ? nest_records(d, kpath(d, "10-frontend.mlir"), roots, &all) : NULL;
-    if (records && strpbrk(records, " \t{}\"'"))
-      records = NULL;
-    if (!records && nfns) {
-      snprintf(d->error, sizeof d->error,
-               "--records-only lowers from records alone, and there are none: "
-               "give --nest-records FILE, or the records tool (--nest-report)");
+  const char *records = a->nest_records, *handoff = NULL;
+  char *lowering = NULL;
+  if (nfns) {
+    const char *tool = need_gemm_opt(d);
+    if (!tool)
       return -1;
+    if (!records) {
+      strvec all = {0};
+      for (size_t f = 0; f < nfns; ++f) {
+        const char *symbol = json_string(json_get(json_at(fns, f), "symbol"), NULL);
+        if (symbol)
+          push(&all, symbol);
+      }
+      records = gemm_opt_records(d, tool, kpath(d, "10-frontend.mlir"), roots, &all);
+      if (!records)
+        return -1;
     }
+    handoff = gemm_opt_handoff(d, tool, kpath(d, "10-frontend.mlir"), records);
+    if (!handoff || !as_pass_option(d, records) || !as_pass_option(d, handoff))
+      return -1;
+    /* The lowering and its options: the backend's pass, which reads the
+       records and the hand-off and runs no recognizer. */
+    lowering = format("--systolic-lower-from-records=cost-model=%s "
+                      "nest-records=%s handoff=%s%s", a->cost_model, records,
+                      handoff,
+                      a->scalar_elementwise ? " scalar-elementwise=true" : "");
   }
-  char *fallback_opts = records ? format(" nest-records=%s generalized-fallback=true",
-                                         records)
-                                : format("%s", "");
-  /* The lowering pass and its options: the pass of the legacy frontend with
-     its paths, or with --records-only the backend's, which reads records
-     and runs no recognizer. */
-  char *lowering = a->records_only
-      ? format("--systolic-lower-from-records=cost-model=%s nest-records=%s%s",
-               a->cost_model, records ? records : "",
-               a->scalar_elementwise ? " scalar-elementwise=true" : "")
-      : NULL;
 
-  /* 2. Which of them hold a GEMM the existing pass lowers. */
+  /* 3. Which of them hold a nest the lowering takes from its record. */
   function_info *offload = xmalloc((nfns ? nfns : 1) * sizeof *offload);
   size_t noffload = 0;
   strvec not_offloaded = {0};
   if (nfns) {
-   const char *remarks = NULL;
-   for (int round = 0;; ++round) {
-    /* Each round reads the sites afresh. */
-    free(lowered);
-    lowered = NULL;
-    nlowered = 0;
-    for (size_t i = 0; i < nsites; ++i)
-      sites[i].lowered = 0, sites[i].report =
-          json_bool(json_get(json_at(sitelist, i), "report"), 1);
-    strvec c2 = argv_of(opt, fleet,
-                        lowering ? format("%s report=true", lowering) :
-                        format("--affine-matmul-to-systolic=report=true "
-                               "cost-model=%s%s%s general-affine=%s%s%s",
-                               a->cost_model,
-                               a->no_reduction_batches
-                                   ? " reduction-batches=false"
-                                   : "",
-                               a->fp_distribute ? " fp-distribute=true" : "", general_affine, test_opts,
-                               fallback_opts),
+    strvec c2 = argv_of(opt, fleet, format("%s report=true", lowering),
                         kpath(d, "10-frontend.mlir"), "-o",
                         kpath(d, "20-systolic.mlir"), NULL);
-    if (run(d, &c2, lowering ? "lowering from records" : "GEMM recognition / Affine Partitioning", NULL, NULL,
-            &r) != 0)
+    if (run(d, &c2, "lowering from records", NULL, NULL, &r) != 0)
       return -1;
-    remarks = r.err;
+    const char *remarks = r.err;
     write_file(kpath(d, "20-remarks.txt"), remarks, strlen(remarks));
-    /* "FILE:L:C: remark: affine GEMM MxNxK lowered as R exact region(s)":
-       the nest at L:C runs as R systolic.matmul_tile invocations. */
-    /* The Generalized GEMM fallback says "FILE:L:C: remark: GEMM MxNxK of
-       nest N of F lowered from its record as R exact region(s) (...)". */
-    static const char *const lowered_marks[2][2] = {
-        {": remark: affine GEMM ", " lowered as "},
-        {": remark: GEMM ", " lowered from its record as "}};
-    for (int which = 0; which < 2; ++which)
-    for (const char *m = strstr(remarks, lowered_marks[which][0]); m;
-         m = strstr(m + 1, lowered_marks[which][0])) {
+    /* "FILE:L:C: remark: GEMM MxNxK of nest N of F lowered from its record
+       as R exact region(s) (...)": the nest at L:C runs as R
+       systolic.matmul_tile invocations. */
+    static const char lowered_mark[] = ": remark: GEMM ";
+    static const char lowered_as[] = " lowered from its record as ";
+    for (const char *m = strstr(remarks, lowered_mark); m;
+         m = strstr(m + 1, lowered_mark)) {
       const char *eol = strchr(m, '\n');
-      const char *as = strstr(m, lowered_marks[which][1]);
+      const char *as = strstr(m, lowered_as);
       if (!as || (eol && as > eol))
         continue;
-      long regions = strtol(as + strlen(lowered_marks[which][1]), NULL, 10);
+      long regions = strtol(as + strlen(lowered_as), NULL, 10);
       long long repeat = 1;
       const char *runs = strstr(as, "; the enclosing loops run it ");
       if (runs && (!eol || runs < eol)) {
@@ -1640,47 +1634,6 @@ static int compile(driver *d) {
       sites[match].lowered = 1;
       sites[match].report = 1;
     }
-    /* After the first lowering: the Generalized GEMM fallback for the
-       translated functions with a GEMM site it left. */
-    if (round > 0 || records || a->no_generalized)
-      break;
-    strvec left = {0};
-    for (size_t i = 0; i < nsites; ++i) {
-      if (sites[i].lowered)
-        continue;
-      /* the function's symbol in the MLIR (the front end's suffix) */
-      const char *symbol = NULL;
-      int listed = 0;
-      for (size_t f = 0; f < nfns; ++f)
-        if (strcmp(sites[i].function,
-                   json_string(json_get(json_at(fns, f), "name"), "")) == 0)
-          symbol = json_string(json_get(json_at(fns, f), "symbol"), NULL);
-      for (size_t l = 0; symbol && l < left.n; ++l)
-        listed |= strcmp(left.items[l], symbol) == 0;
-      if (symbol && !listed)
-        push(&left, symbol);
-    }
-    if (!left.n)
-      break;
-    /* The fallback lowers a floating-point GEMM only where the program
-       permits reassociating its sums (fastmath<reassoc>), and the front end
-       marks nothing without --fp-reassociation: no record could help. */
-    if (!a->fp_reassociation) {
-      log_note("note: the Generalized GEMM fallback is skipped: without "
-               "--fp-reassociation it can lower no GEMM");
-      break;
-    }
-    records = nest_records(d, kpath(d, "10-frontend.mlir"), roots, &left);
-    if (records && strpbrk(records, " \t{}\"'")) {
-      log_note("note: the Generalized GEMM fallback is skipped: the path %s "
-               "cannot be given as a pass option", records);
-      records = NULL;
-    }
-    if (!records)
-      break;
-    write_file(kpath(d, "20-remarks-standard.txt"), remarks, strlen(remarks));
-    fallback_opts = format(" nest-records=%s generalized-fallback=true", records);
-   }
     char *systolic = read_file(kpath(d, "20-systolic.mlir"), NULL);
     for (size_t i = 0; i < nfns; ++i) {
       const json_value *fn = json_at(fns, i);
@@ -1708,9 +1661,8 @@ static int compile(driver *d) {
       char *why = NULL;
       if (n == 0) {
         char *reason = remark_reason(remarks, info.line, info.end_line);
-        /* A GEMM that was recognized but may not be reassociated is not
-           "no GEMM": say what is missing (docs/AFFINE_GEMM_MAPPING.md
-           section 6). */
+        /* A GEMM that has a verified record but may not be reassociated is
+           not "no GEMM": say what is missing. */
         if (strstr(reason, "floating-point reassociation is not permitted"))
           why = format("its GEMM is offloaded only with permission to "
                        "reassociate floating-point sums (--fp-reassociation)%s",
@@ -1797,30 +1749,25 @@ static int compile(driver *d) {
       push(&c3, format("--function=%s", offload[i].name));
     if (run(d, &c3, "the C front end (offloaded functions)", NULL, NULL, &r))
       return -1;
-    strvec c4 = argv_of(
-        opt, fleet,
-        lowering ? lowering :
-        format("--affine-matmul-to-systolic=cost-model=%s%s%s general-affine=%s%s%s", a->cost_model,
-               a->no_reduction_batches ? " reduction-batches=false" : "",
-               a->fp_distribute ? " fp-distribute=true" : "", general_affine, test_opts,
-               fallback_opts),
-                        kpath(d, "30-kernels.mlir"), "-o",
+    strvec c4 = argv_of(opt, fleet, lowering, kpath(d, "30-kernels.mlir"), "-o",
                         kpath(d, "40-systolic.mlir"), NULL);
-    if (run(d, &c4, "Affine -> Systolic", NULL, NULL, &r))
+    if (run(d, &c4, "lowering from records (offloaded functions)", NULL, NULL,
+            &r))
       return -1;
-    /* The records were made of the whole program (10-frontend.mlir) and are
-       read here on the offloaded functions alone: a nest's record binds to
-       its function's text, which is the same in both. Should a function
-       still come out differently, its shim would call a kernel that does
-       not run what the plan says: refused. */
-    if (records) {
+    /* The records and the hand-off were made of the whole program
+       (10-frontend.mlir) and are read here on the offloaded functions alone:
+       a nest's record binds to its function's text, which is the same in
+       both, and the hand-off names a nest by its function and its number in
+       it. Should a function still come out differently, its shim would call
+       a kernel that does not run what the plan says: refused. */
+    {
       char *first = read_file(kpath(d, "20-systolic.mlir"), NULL);
       char *second = read_file(kpath(d, "40-systolic.mlir"), NULL);
       for (size_t i = 0; i < noffload; ++i)
         if (tiles_of(first, offload[i].symbol) != tiles_of(second, offload[i].symbol)) {
           snprintf(d->error, sizeof d->error,
                    "'%s' is lowered to %ld tile(s) on the whole program and to %ld "
-                   "on the offloaded functions; compile with --no-generalized-gemm",
+                   "on the offloaded functions",
                    offload[i].name, tiles_of(first, offload[i].symbol),
                    tiles_of(second, offload[i].symbol));
           return -1;
@@ -1931,12 +1878,9 @@ static void usage(void) {
           "[--submission auto|sync|async] [--cost-model v1|v2] "
           "[--k-max-8x8 N] [--k-max-4x4 N] [--verify] [--verify-rtol R] "
           "[--keep-dir DIR] [--explain] [--fp-reassociation] "
-          "[--no-reduction-batches] [--fp-distribute] "
-          "[--no-generalized-gemm] [--records-only] "
-          "[--allow-scalar-elementwise-offload] [--nest-records FILE] "
-          "[--nest-report PATH] "
-          "[--no-admit-gather] [--no-general-scatter] [-DNAME[=VAL]] "
-          "[-IDIR] [-std=STD] "
+          "[--gemm-opt PATH] [--nest-records FILE] "
+          "[--allow-scalar-elementwise-offload] [--no-general-scatter] "
+          "[-DNAME[=VAL]] [-IDIR] [-std=STD] "
           "[-ON] FILE.c "
           "-o PROGRAM\n");
 }
@@ -1958,8 +1902,24 @@ static const char *option_value(const char *arg, const char *name, int *i,
   return NULL;
 }
 
+/* An option of the legacy frontend's pipeline, by any of its spellings: with
+   a value after '=' or without. */
+static int removed_option(const char *arg) {
+  static const char *const names[] = {
+      "--no-generalized-gemm", "--generalized-gemm", "--no-reduction-batches",
+      "--reduction-batches",   "--fp-distribute",    "--no-admit-gather",
+      "--admit-gather",        "--nest-report"};
+  for (size_t i = 0; i < sizeof names / sizeof *names; ++i) {
+    size_t n = strlen(names[i]);
+    if (strncmp(arg, names[i], n) == 0 && (arg[n] == 0 || arg[n] == '='))
+      return 1;
+  }
+  return 0;
+}
+
 int main(int argc, char **argv) {
   options a = {0};
+  int records_only = 0;
   a.clang = getenv("SYSTOLIC_CFRONT_CLANG");
 #ifdef SYSTOLIC_DEFAULT_CLANG
   if (!a.clang && SYSTOLIC_DEFAULT_CLANG[0])
@@ -2022,32 +1982,24 @@ int main(int argc, char **argv) {
       a.verify = 1;
     } else if (strcmp(s, "--fp-reassociation") == 0) {
       a.fp_reassociation = 1;
-    } else if (strcmp(s, "--reduction-batches") == 0) {
-      /* the default (docs/AFFINE_GEMM_MAPPING.md section 23) */
-    } else if (strcmp(s, "--no-reduction-batches") == 0) {
-      a.no_reduction_batches = 1;
-    } else if (strcmp(s, "--fp-distribute") == 0) {
-      a.fp_distribute = 1;
-    } else if (strcmp(s, "--generalized-gemm") == 0) {
-      a.no_generalized = 0;   /* the default */
-    } else if (strcmp(s, "--no-generalized-gemm") == 0) {
-      a.no_generalized = 1;
     } else if (strcmp(s, "--records-only") == 0) {
-      a.records_only = 1;
+      records_only = 1;   /* the one pipeline there is: nothing to set */
     } else if (strcmp(s, "--allow-scalar-elementwise-offload") == 0) {
       a.scalar_elementwise = 1;
-    } else if (strcmp(s, "--admit-gather") == 0) {
-      a.no_admit_gather = 0;   /* the default */
-    } else if (strcmp(s, "--no-admit-gather") == 0) {
-      a.no_admit_gather = 1;
     } else if (strcmp(s, "--general-scatter") == 0) {
       a.no_general_scatter = 0;   /* the default */
     } else if (strcmp(s, "--no-general-scatter") == 0) {
       a.no_general_scatter = 1;
     } else if ((v = option_value(s, "--nest-records", &i, argc, argv))) {
       a.nest_records = v;
-    } else if ((v = option_value(s, "--nest-report", &i, argc, argv))) {
-      a.nest_report = v;
+    } else if ((v = option_value(s, "--gemm-opt", &i, argc, argv))) {
+      a.gemm_opt = v;
+    } else if (removed_option(s)) {
+      fprintf(stderr,
+              "systolic-cc: %s was an option of the legacy frontend (the "
+              "recognizer of affine GEMM nests), which is gone: every nest is "
+              "lowered from the record gemm-opt writes of it\n", s);
+      return 2;
     } else if ((v = option_value(s, "--keep-dir", &i, argc, argv))) {
       a.keep_dir = v;
     } else if (strcmp(s, "-o") == 0) {
@@ -2096,21 +2048,9 @@ int main(int argc, char **argv) {
   }
   if (!a.keep_dir)
     a.keep_dir = format("%s.systolic", a.output);
-  if (a.records_only && a.no_generalized) {
-    log_error("--records-only lowers from records alone, and "
-              "--no-generalized-gemm reads none");
-    return 2;
-  }
-  if (a.nest_records && a.no_generalized) {
-    log_error("--nest-records is read by the Generalized GEMM fallback, which "
-              "--no-generalized-gemm turns off");
-    return 2;
-  }
-  if (a.scalar_elementwise && !a.records_only) {
-    log_error("--allow-scalar-elementwise-offload is an option of the lowering "
-              "from records: give --records-only with it");
-    return 2;
-  }
+  if (records_only)
+    log_note("note: --records-only is accepted and changes nothing: lowering "
+             "from records is the one pipeline there is");
   if (a.nest_records) {
     /* the pass runs in this directory too, but name the file absolutely */
     char real[PATH_MAX];
@@ -2135,7 +2075,7 @@ int main(int argc, char **argv) {
     log_error("error: cannot create %s: %s", a.keep_dir, strerror(errno));
     return 1;
   }
-  driver d = {&a, NULL, ""};
+  driver d = {&a, NULL, "", 0};
   char *commands = kpath(&d, "commands.txt");
   d.commands = fopen(commands, "w");
   if (!d.commands) {
@@ -2144,7 +2084,7 @@ int main(int argc, char **argv) {
   }
   if (compile(&d) != 0) {
     log_error("error: %s", d.error);
-    return 1;
+    return d.toolchain ? 2 : 1;
   }
   return 0;
 }

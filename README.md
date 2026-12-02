@@ -30,7 +30,7 @@
 | 功能 | 實作狀態 | 驗證範圍 |
 |---|---|---|
 | 靜態形狀 FP32 `linalg.matmul` → 異質分塊 | 已實作 | 編譯器迴歸測試；封存實板 E2E 結果具有下述編譯器來源限制 |
-| 仿射 GEMM 辨識、精確分割與運算元檢視 | 已實作，適用範圍受限 | [規格與參考判定測試](docs/AFFINE_GEMM_MAPPING.md)；未全面驗證所有可辨識形式的實板執行 |
+| 由 `gemm-opt` 的 record 降階迴圈巢狀（GEMM 辨識與驗證在專案外的 gemm-opt-mlir） | 已實作，適用範圍受限 | [編譯器測試](test/Systolic)、[driver 測試](test/SystolicCC)（軟體 Runtime 逐位元比對）；未在實板上重新驗證。舊的仿射辨識器已刪除，其設計紀錄見 [AFFINE_GEMM_MAPPING.md](docs/AFFINE_GEMM_MAPPING.md) |
 | 裝置選擇、二分搜尋分塊、可變 K 分段歸約與排程 | 已實作 | [編譯器測試](test/Systolic)；封存實板測試涵蓋部分編譯產生的工作負載 |
 | 以硬體校準的運算成本 | 已實作 | 歷史 fold RTL 的實板校準；見[來源追溯](docs/PROVENANCE.md)與[迴歸測試點](test/Systolic/cost_model_fold_rtl.mlir) |
 | 加速器群 Cost Model V2，包含 Shared Writeback R2 | 已實作，為預設搜尋模型 | [REPRODUCE.md](REPRODUCE.md) 記錄 R2 特定不變量檢查與 31 個精確 RTL 差異比對案例 PASS；尚未建立目前版本的完整掃描與實板總完成時間校準證據 |
@@ -89,7 +89,7 @@ flowchart TD
 | 階段 | 目前 CLI／實作 | 介面契約 |
 |---|---|---|
 | 目標宣告 | `--systolic-declare-fpga-fleet` | 當輸入未宣告目標時，加入支援的實體加速器群；K 與 Pipeline 選項須符合預定組態 |
-| 仿射辨識與映射 | `--affine-matmul-to-systolic` | 辨識仿射乘加巢狀迴圈、檢查合法性，並將支援區域分割為已排程分塊 |
+| 由 record 降階迴圈巢狀 | `--systolic-lower-from-records` | 讀取 `gemm-opt` 寫出的已驗證 record（`nest-records=FILE`）與交接結果（`handoff=FILE`），逐一檢查後將巢狀分割為已排程分塊；本專案不含辨識器 |
 | Linalg 映射 | `--systolic-binary-search-tile-matmul` | 空間分解、裝置指派、排程，以及依各裝置容量分段執行 K 維度歸約 |
 | Runtime 降階 | `--lower-systolic-matmul-tile-to-fpga` | 檢查 FP32、裝置映射、排程、分塊尺寸及實體 K 容量；產生同步呼叫或非同步提交／等待呼叫 |
 | 主機 LLVM 降階 | `--systolic-runtime-to-llvm` | 跨函式邊界的緩衝區化、記憶體釋放，以及 affine/memref/SCF/arith／控制流程／函式至 LLVM 的轉換 |
@@ -108,34 +108,36 @@ flowchart TD
 硬體排程器可延後運算啟動，直到其由忙碌狀態控制計數的週期計數器到達 `start_cycle`；
 USB 資料抵達時間與運算元就緒狀態也會限制實際執行時機。
 
-仿射辨識不只支援標準三層迴圈矩陣乘法，但並非通用 C 最佳化器。
-精確映射、覆蓋範圍、相依性檢查，以及支援的批次／檢視形式，詳見
-[AFFINE_GEMM_MAPPING.md](docs/AFFINE_GEMM_MAPPING.md)。診斷會區分
-`PROVEN_VALID`（已證明有效）、`PROVEN_INVALID`（已證明無效）、`UNKNOWN`（尚無法判定）
-與 `VALID_BUT_LOWERING_UNSUPPORTED`（有效但降階尚未支援）。無法判定的轉換保留在主機端。
+哪個迴圈巢狀是 GEMM，由專案外部的 `gemm-opt`（gemm-opt-mlir）辨識並以 Z3 驗證；本專案只做後端。
+`gemm-opt` 對每個巢狀寫出一筆 record，其 systolic target（`gemm-opt --target=systolic`）再對每筆
+record 的合約給出 `accepted` 或 `refused`。降階只會拒絕、不會放寬：被交接的巢狀仍須通過降階自己的檢查
+（record 自身與 binding、record 的 view 與巢狀自身索引運算的比對、alias 閘門、浮點政策、分塊為精確分割），
+任一層拒絕的巢狀留在主機端，並附上理由。
 浮點運算重新結合須明確允許（`systolic-cc --fp-reassociation` 或 Pass 的
 `allow-fp-reassociation` 選項）；記憶體別名關係必須證明安全，或由使用者明確提供假設。
-對於程式中已寫出的、以最小值截短邊界的分塊，MLIR 路徑提供辨識與還原未分塊迴圈的功能；
-`systolic-cfront` 不會轉譯 `min`。
+record 目前不涵蓋執行期才知道位移或範圍的 view（動態 offset）、賦值形式 `C = A * B`、非 box 的迭代域等，
+這些巢狀會被安全拒絕並留在主機端（`test/SystolicCC/dynoffset.c`、`negoffset.c` 為其測試）。
 
-### 後端與舊前端的分層（純 records 入口）
+### 單一後端函式庫與 records 入口
 
-編譯器的轉換分成兩個函式庫，依賴方向只有一個：
+編譯器的轉換只有一個函式庫 `MLIRSystolicTransforms`：由已驗證 record 降階 GEMM
+（`--systolic-lower-from-records`）、降階共用的步驟（`MatmulTileLowering`）、分塊規劃與排程、
+成本模型、FPGA 降階與 pipeline。原本的舊前端（`MLIRSystolicLegacyFrontend`：affine GEMM 辨識器
+及建立在其上的 general-affine、kernel-coset、rank-partition 路徑與其 pass）已整個刪除；
+雙軌並存的最後狀態保留在分支 `feat/p4b-coordinates`。
 
-| 函式庫 | 內容 | 連結 |
-|---|---|---|
-| `MLIRSystolicTransforms`（後端） | 由已驗證 record 降階 GEMM（`--systolic-lower-from-records`）、各降階共用的步驟（`MatmulTileLowering`）、分塊規劃與排程、成本模型、FPGA 降階與 pipeline | 不連結舊前端 |
-| `MLIRSystolicLegacyFrontend`（舊前端） | affine GEMM 辨識器（`AffineMatmulAnalysis`）與建立在其上的路徑：`--affine-matmul-to-systolic`、general-affine、kernel-coset、rank-partition | 連結後端 |
-
-- `--systolic-lower-from-records="nest-records=FILE"`：每個迴圈巢狀只依其已驗證的 record 降階，
-  不執行本專案的任何辨識器。record 由專案外部產生（`gemm-opt`）；本專案保留的是降階本身應負的檢查：
-  record 自身的檢查與 binding、record 的 view 與巢狀自身索引運算的比對、alias 閘門、浮點政策、
-  分塊為精確分割。
-- `systolic-cc --records-only [--nest-records FILE]`：以上述 pass 取代 `--affine-matmul-to-systolic`。
-  非預設；不加此選項時行為不變。
-- 分層由測試維持：`tools/systolic-backend-link` 只連結後端（後端若需要辨識器的符號即無法連結），
-  `test/Systolic/backend_layering.mlir` 以 `check_layering.py --rules backend` 檢查後端檔案
-  不依賴舊前端的標頭。
+- `--systolic-lower-from-records="nest-records=FILE [handoff=FILE]"`：每個迴圈巢狀只依其已驗證的
+  record 降階。`handoff=FILE` 為 `gemm-opt --target=systolic` 的輸出；給定時，只有被接受、binding 相符、
+  index 寬度相符的巢狀才會進入降階自己的檢查。
+- `systolic-cc`：唯一的管線是 C 前端 → `gemm-opt`（每個函式一次，寫出 records）→
+  `gemm-opt --target=systolic`（交接）→ 上述 pass → FPGA 降階 → LLVM。`gemm-opt` 以
+  `--gemm-opt PATH`、環境變數 `SYSTOLIC_GEMM_OPT` 或建置時的 `-DSYSTOLIC_GEMM_OPT=PATH` 指定；
+  `--nest-records FILE` 可改用事先產生的 records。`--allow-scalar-elementwise-offload` 預設關閉。
+  舊前端的選項（`--no-generalized-gemm`、`--nest-report` 等）會被明確拒絕。
+- 分層由測試維持：`test/Systolic/architecture_layering.mlir` 以 `check_layering.py` 檢查全專案
+  不再出現舊前端的檔名、標頭、函式庫、pass 與符號，且編譯管線的程式不含 Python；
+  `test/Systolic/backend_layering.mlir` 檢查降階檔案的標頭相依；
+  `test/Systolic/backend_passes.mlir` 檢查建出來的 `systolic-opt` 沒有舊 pass。
 
 ### 成本模型
 
@@ -236,8 +238,13 @@ DPTI 沒有讀取組態暫存器的協定。因此，剖析 PASS 僅證明主機
 LLVM24_BUILD_DIR=/path/to/llvm24/build
 CLANG24=/path/to/clang24
 bash scripts/reproducibility/build.sh \
-  --llvm-build "$LLVM24_BUILD_DIR" --clang "$CLANG24"
+  --llvm-build "$LLVM24_BUILD_DIR" --clang "$CLANG24" --gemm-opt "$GEMM_OPT"
 ```
+
+`$GEMM_OPT` 是 gemm-opt-mlir 建出的 `gemm-opt` 執行檔：`systolic-cc` 以它產生各迴圈巢狀的 record
+與交接結果。它只被執行、不被連結；未指定時仍可建置，但 `systolic-cc` 編譯含 GEMM 的程式時需要
+`--gemm-opt`、`SYSTOLIC_GEMM_OPT` 或 `PATH` 中的 `gemm-opt`，且 `test/SystolicCC` 的測試會標為
+UNSUPPORTED。
 
 等效的組態設定與建置指令如下：
 
@@ -246,7 +253,8 @@ cmake -G Ninja -S . -B build \
   -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
   -DLLVM_DIR="$LLVM24_BUILD_DIR/lib/cmake/llvm" \
   -DMLIR_DIR="$LLVM24_BUILD_DIR/lib/cmake/mlir" \
-  -DSYSTOLIC_CFRONT_CLANG="$CLANG24"
+  -DSYSTOLIC_CFRONT_CLANG="$CLANG24" \
+  -DSYSTOLIC_GEMM_OPT="$GEMM_OPT"
 cmake --build build
 ```
 
@@ -270,7 +278,7 @@ build/bin/systolic-opt --systolic-fpga-pipeline input.mlir
 build/bin/systolic-opt --systolic-fpga-pipeline="async=true" input.mlir
 ```
 
-沒有硬體時，可先使用軟體 Runtime 編譯隨附的 C 範例；
+沒有硬體時，可先使用軟體 Runtime 編譯隨附的 C 範例（需要 `gemm-opt`，見上）；
 此流程檢查編譯器與軟體執行，不驗證 FPGA 行為：
 
 ```bash

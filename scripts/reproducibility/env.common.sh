@@ -16,6 +16,12 @@
 #                          read from LLVM_DIR in SYSTOLIC_BUILD/CMakeCache.txt
 #   SYSTOLIC_CFRONT_CLANG  the clang 24 of the C front end; read from
 #                          SYSTOLIC_CFRONT_CLANG in SYSTOLIC_BUILD/CMakeCache.txt
+#   SYSTOLIC_GEMM_OPT      gemm-opt of gemm-opt-mlir, which systolic-cc runs
+#                          for the records of a program's loop nests and for
+#                          their hand-off; read from SYSTOLIC_GEMM_OPT in
+#                          SYSTOLIC_BUILD/CMakeCache.txt (unset when the
+#                          build names none: systolic-cc then looks next to
+#                          itself and on PATH)
 #   PATH                   /usr/local/bin:/usr/bin:/bin plus the bin/ of the
 #                          tools above; directories of other LLVM releases
 #                          (llvm-18 and the like) are dropped
@@ -25,7 +31,8 @@
 # board / co-simulation file sets exactly the ones it needs.
 #
 # A value given by the caller (SYSTOLIC_BUILD, LLVM_BUILD,
-# SYSTOLIC_CFRONT_CLANG on the command line) wins over CMakeCache.txt.
+# SYSTOLIC_CFRONT_CLANG, SYSTOLIC_GEMM_OPT on the command line) wins over
+# CMakeCache.txt.
 
 # The repository root, from this file's location.
 REPRO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -53,6 +60,11 @@ if [ -z "${SYSTOLIC_CFRONT_CLANG:-}" ]; then
     SYSTOLIC_CFRONT_CLANG="$(repro_cmake_cache SYSTOLIC_CFRONT_CLANG)"
 fi
 if [ -n "${SYSTOLIC_CFRONT_CLANG:-}" ]; then export SYSTOLIC_CFRONT_CLANG; else unset SYSTOLIC_CFRONT_CLANG; fi
+
+if [ -z "${SYSTOLIC_GEMM_OPT:-}" ]; then
+    SYSTOLIC_GEMM_OPT="$(repro_cmake_cache SYSTOLIC_GEMM_OPT)"
+fi
+if [ -n "${SYSTOLIC_GEMM_OPT:-}" ]; then export SYSTOLIC_GEMM_OPT; else unset SYSTOLIC_GEMM_OPT; fi
 
 # PATH: the system directories, then this toolchain. A PATH inherited from a
 # developer's shell (other LLVM releases, vendor tool bins) is not used.

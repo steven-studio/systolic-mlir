@@ -1,9 +1,12 @@
-// RUN: systolic-opt --systolic-declare-fpga-fleet --affine-matmul-to-systolic=allow-fp-reassociation=true \
+// RUN: systolic-opt --systolic-declare-fpga-fleet \
+// RUN:   --systolic-lower-from-records="nest-records=%S/Inputs/affine_to_fpga_pipeline.json allow-fp-reassociation=true" \
 // RUN:   --lower-systolic-matmul-tile-to-fpga --systolic-runtime-to-llvm %s \
 // RUN:   | FileCheck %s
 
-// The affine path down to the LLVM dialect, through the FPGA lowering the
-// linalg path uses: one runtime call per scheduled region, on the physical
+// An affine loop nest down to the LLVM dialect: lowered from its record
+// (Inputs/affine_to_fpga_pipeline.json, as `gemm-opt` writes it of this
+// file: every pair of roots authorized, 64-bit index), then through the
+// FPGA lowering the linalg path uses: one runtime call per scheduled region, on the physical
 // device the region was assigned (0 = the 8x8, 1..3 = the 4x4s), with its
 // m, k, n, start_cycle and est_cycles. The calls follow the IR order of the
 // regions; each output block's K invocations are consecutive.

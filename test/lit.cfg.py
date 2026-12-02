@@ -74,10 +74,11 @@ if config.cfront_clang:
     # A plain C compile with the same clang, for comparing a program's
     # output with what systolic-cc made of it.
     config.substitutions.append(("%host-cc", '"%s"' % config.cfront_clang))
-    # The driver: the front end, the existing pipeline, the host compile and
-    # the link, with the software runtime model (the driver's own default is
-    # the board) unless a test says otherwise. The LLVM build is the one llvm_tools_dir belongs to (llc,
-    # mlir-translate, mlir_c_runner_utils).
+    # The driver: the front end, gemm-opt's records and hand-off, the lowering
+    # from them, the host compile and the link, with the software runtime model
+    # (the driver's own default is the board) unless a test says otherwise. The
+    # LLVM build is the one llvm_tools_dir belongs to (llc, mlir-translate,
+    # mlir_c_runner_utils).
     cc = os.path.join(config.systolic_tools_dir, "systolic-cc")
     config.substitutions.append(
         ("%systolic-cc", '"%s" --runtime=soft --clang "%s" --build-dir "%s" '
@@ -86,7 +87,20 @@ if config.cfront_clang:
                                 os.path.dirname(os.path.realpath(
                                     config.llvm_tools_dir)))))
 
+# gemm-opt, the recognizer of gemm-opt-mlir, which the driver runs for the
+# records of a program's loop nests and for their hand-off: the one the build
+# names (-DSYSTOLIC_GEMM_OPT=<gemm-opt>, see tools/systolic-cc/CMakeLists.txt).
+# It is no part of this project. A test whose program has a function to hand
+# off says REQUIRES: gemm-opt; without it such a test is UNSUPPORTED -- no
+# gemm-opt on PATH is picked up in its place, and nothing stands in for it.
+# The tests read records made beforehand (--nest-records %S/Inputs/NAME.json,
+# written by gemm-opt: test/SystolicCC/Inputs/README.md), so what runs at test
+# time is its systolic target on those records, which takes no solver.
+if config.gemm_opt and os.access(config.gemm_opt, os.X_OK):
+    config.available_features.add("gemm-opt")
+    config.substitutions.append(("%gemm-opt", '"%s"' % config.gemm_opt))
+
 tool_dirs = [config.systolic_tools_dir, config.llvm_tools_dir]
-tools = ["systolic-opt", "systolic-backend-link", "systolic-translate", "systolic-cost",
+tools = ["systolic-opt", "systolic-translate", "systolic-cost",
          "exact-solver-test", "exact-rational-test", "exact-integer-test"]
 llvm_config.add_tool_substitutions(tools, tool_dirs)

@@ -1,7 +1,7 @@
-//===- NestRecordGate.cpp - Records of loop nests as a gate --------------===//
+//===- NestRecordChecks.cpp - A record of a loop nest, by itself ----------===//
 //
-// See NestRecordGate.h. Every check below can only refuse: a record that passes all of
-// them lets the lowering run its own checks, and nothing else.
+// See Systolic/NestRecordChecks.h. Every check below can only refuse: a record that passes
+// all of them lets the lowering run its own checks, and nothing else.
 //
 //===----------------------------------------------------------------------===//
 #include "Systolic/NestRecordChecks.h"
@@ -206,31 +206,6 @@ BoundNests::BoundNests(ModuleOp module) {
         nest.binding = std::move(*binding);
       else
         nest.refusal = why;
-      nestOf[loop] = std::move(nest);
-    }
-    rootsOf[function.getOperation()] = std::move(roots);
-  });
-}
-
-BoundNests::BoundNests(ModuleOp module, const BoundNests &atInput) {
-  module.walk([&](func::FuncOp function) {
-    if (function.isExternal())
-      return;
-    FunctionRoots roots = numberFunctionRoots(function);
-    for (Operation *loop : outermostLoops(function)) {
-      // A loop at the address of a nest of atInput is that nest only if its binding says so:
-      // an operation made after one was erased may reuse its address.
-      const Nest *before = atInput.find(loop);
-      if (!before || before->function != function || !before->binding)
-        continue;
-      std::string why;
-      FailureOr<NestBinding> now = computeNestBinding(function, loop, before->ordinal, roots, why);
-      if (failed(now) || now->sha256 != before->binding->sha256 || now->text != before->binding->text)
-        continue;
-      Nest nest;
-      nest.function = function;
-      nest.ordinal = before->ordinal;
-      nest.binding = std::move(*now);
       nestOf[loop] = std::move(nest);
     }
     rootsOf[function.getOperation()] = std::move(roots);

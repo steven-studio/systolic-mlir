@@ -1,32 +1,52 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
-// GEMMs whose output (and inputs) are views placed by the function's
-// integer parameters -- dynamic offsets: C[r0 + i][c0 + j] += A[r0 + i][k]
-// * B[k][c0 + j]. The front end takes the parameters as affine symbols,
-// the recognizer separates them from the loop part of each access, the
-// views are offset at run time, and the lowering passes each tile a
-// pointer computed from the view's run-time offset. Checked on the
-// software runtime model (NOT the FPGA) against the CPU: the same program
-// compiled by clang alone, and --verify's comparison of every offloaded
-// call with the function as written. Both lowerings: the synchronous one
-// and (--submission async) the asynchronous one, where the pointer comes
-// from the view's descriptor (memref.extract_strided_metadata).
+// Refusal only. GEMMs whose output (and inputs) are views placed by the
+// function's integer parameters -- dynamic offsets: C[r0 + i][c0 + j] +=
+// A[r0 + i][k] * B[k][c0 + j]. Where a view begins is known only when the
+// function is called. gemm-opt verifies nothing of such a nest: its record is
+// NOT_VERIFIED (the search finds no candidate: no sampled point has events for
+// the group), so its systolic target makes no contract of it and hands nothing
+// off, and the lowering leaves every nest it was not handed. Two layers, and
+// each can only refuse: no function of this file is offloaded, by either
+// submission mode. (The legacy frontend this project had offloaded four of
+// them; that it is not done here is a known gap of the records, not an error.)
 //
-// RUN: %systolic-cc --fp-reassociation --verify --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// What is checked is that the refusal is safe: every function stays as
+// written, compiled by clang; no kernel and no shim is made; every GEMM runs
+// on the CPU and says so, even when the software runtime model claims to be
+// the FPGA (SOFT_RUNTIME_MOCK_HARDWARE=1: an offloaded GEMM would then report
+// "FPGA Executed"); and the program prints what the same file compiled by
+// clang alone prints. With --verify there is nothing to compare, and no
+// mismatch. Software runtime model (NOT the FPGA).
+//
+// The records are Inputs/dynoffset.json, as gemm-opt writes them of this file
+// (Inputs/README.md).
+//
+// Nothing is left of an earlier compile into the same directories.
+// RUN: rm -rf %t.systolic %t.a.systolic %t.v.systolic
+// RUN: %systolic-cc --nest-records %S/Inputs/dynoffset.json --fp-reassociation --verify --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: FileCheck %s --check-prefix=HANDOFF --input-file=%t.systolic/15-handoff.txt
+// RUN: FileCheck %s --check-prefix=REMARKS --input-file=%t.systolic/20-remarks.txt
+// RUN: not grep "systolic.matmul_tile" %t.systolic/20-systolic.mlir
+// RUN: not ls %t.systolic/30-kernels.mlir %t.systolic/70-kernels.o %t.systolic/85-shim.c
 // RUN: %t > %t.out 2> %t.err
-// RUN: FileCheck %s --check-prefix=VERIFY --input-file=%t.err
 // RUN: %host-cc -std=c11 %s -o %t.cpu
 // RUN: %t.cpu > %t.cpu.out
 // RUN: grep -v '^\[systolic-cc\]' %t.out | diff %t.cpu.out -
+// RUN: FileCheck %s --check-prefix=CPU --input-file=%t.out
+// RUN: not grep -E "verified:|MISMATCH" %t.err
+// RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t > %t.mock 2> %t.mock.err
+// RUN: grep -v '^\[systolic-cc\]' %t.mock | diff %t.cpu.out -
+// RUN: FileCheck %s --check-prefix=CPU --input-file=%t.mock
+// RUN: not grep -E "verified:|MISMATCH" %t.mock.err
 //
-// RUN: %systolic-cc --submission async --fp-reassociation --verify --explain %s -o %t.a 2>&1 | FileCheck %s --check-prefix=PLAN
-// RUN: grep -q 'memref.extract_strided_metadata' %t.a.systolic/50-fpga.mlir
-// RUN: %t.a > %t.a.out 2> %t.a.err
-// RUN: FileCheck %s --check-prefix=VERIFY --input-file=%t.a.err
+// The same with the asynchronous submission.
+// RUN: %systolic-cc --nest-records %S/Inputs/dynoffset.json --submission async --fp-reassociation --verify --explain %s -o %t.a 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: not ls %t.a.systolic/70-kernels.o
+// RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.a > %t.a.out 2> %t.a.err
 // RUN: grep -v '^\[systolic-cc\]' %t.a.out | diff %t.cpu.out -
-//
-// The views the front end made: a subview whose offset is the parameter.
-// RUN: FileCheck %s --check-prefix=VIEW --input-file=%t.systolic/40-systolic.mlir
+// RUN: FileCheck %s --check-prefix=CPU --input-file=%t.a.out
+// RUN: not grep -E "verified:|MISMATCH" %t.a.err
 
 #include <stdio.h>
 
@@ -159,24 +179,31 @@ int main(void) {
   return 0;
 }
 
-// PLAN-DAG: dynoffset.c:{{[0-9]+}}:1: note: 'gemm_rowoff' is offloaded: 5 systolic tile invocation(s)
-// PLAN-DAG: dynoffset.c:{{[0-9]+}}:1: note: 'gemm_block' is offloaded: {{[0-9]+}} systolic tile invocation(s)
-// PLAN-DAG: dynoffset.c:{{[0-9]+}}:1: note: 'gemm_stride' is offloaded: {{[0-9]+}} systolic tile invocation(s)
-// PLAN-DAG: dynoffset.c:{{[0-9]+}}:1: note: 'gemm_two' is offloaded: 10 systolic tile invocation(s)
-// PLAN-DAG: dynoffset.c:{{[0-9]+}}:1: note: 'gemm_alias' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: A may overlap C; declare the arguments llvm.noalias (C restrict) or pass assume-no-alias)
+// PLAN-DAG: dynoffset.c:{{[0-9]+}}:1: note: 'gemm_rowoff' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of gemm_rowoff__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED: no candidate for the nest: the search is UNKNOWN (no sampled point has events for this group))
+// PLAN-DAG: dynoffset.c:{{[0-9]+}}:1: note: 'gemm_block' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of gemm_block__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED
+// PLAN-DAG: dynoffset.c:{{[0-9]+}}:1: note: 'gemm_stride' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of gemm_stride__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED
+// PLAN-DAG: dynoffset.c:{{[0-9]+}}:1: note: 'gemm_two' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of gemm_two__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED
+// PLAN-DAG: dynoffset.c:{{[0-9]+}}:1: note: 'gemm_alias' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of gemm_alias__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED
 // PLAN-DAG: dynoffset.c:{{[0-9]+}}:{{[0-9]+}}: note: 'gemm_unsigned' is outside the supported C subset and is not translated: subscript uses the unsigned parameter 'r0'
-// PLAN:     wrote {{.*}} (4 function(s) offloaded
+// PLAN-NOT: is offloaded
+// PLAN:     wrote {{.*}} (0 function(s) offloaded
 //
-// VERIFY:      gemm_rowoff (dynoffset.c:{{[0-9]+}}): verified: 128 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_rowoff (dynoffset.c:{{[0-9]+}}): verified: 256 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_rowoff (dynoffset.c:{{[0-9]+}}): verified: 384 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_rowoff (dynoffset.c:{{[0-9]+}}): verified: 512 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_rowoff (dynoffset.c:{{[0-9]+}}): verified: 208 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_block (dynoffset.c:{{[0-9]+}}): verified: 416 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_block (dynoffset.c:{{[0-9]+}}): verified: 1024 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_block (dynoffset.c:{{[0-9]+}}): verified: 640 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_stride (dynoffset.c:{{[0-9]+}}): verified: 128 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_stride (dynoffset.c:{{[0-9]+}}): verified: 248 elements equal the CPU reference (bitwise)
-// VERIFY-NEXT: gemm_two (dynoffset.c:{{[0-9]+}}): verified: 448 elements equal the CPU reference (bitwise)
+// gemm-opt's systolic target: six nests (gemm_two has two), and a contract of none.
+// HANDOFF:     nest 0 of gemm_rowoff__systolic_kernel: no contract: the record's status is NOT_VERIFIED
+// HANDOFF:     nest 0 of gemm_block__systolic_kernel: no contract: the record's status is NOT_VERIFIED
+// HANDOFF:     nest 0 of gemm_stride__systolic_kernel: no contract: the record's status is NOT_VERIFIED
+// HANDOFF:     nest 0 of gemm_two__systolic_kernel: no contract: the record's status is NOT_VERIFIED
+// HANDOFF:     nest 1 of gemm_two__systolic_kernel: no contract: the record's status is NOT_VERIFIED
+// HANDOFF:     nest 0 of gemm_alias__systolic_kernel: no contract: the record's status is NOT_VERIFIED
+// HANDOFF-NOT: accepted
+// HANDOFF:     // 0 accepted, 6 refused
 //
-// VIEW: memref.subview %{{.*}}[%{{.*}}, 0] [8, 16] [1, 1] : memref<?x16xf32> to memref<8x16xf32, strided<[16, 1], offset: ?>>
+// The lowering: six nests left, each with the front end's reason, and none lowered.
+// REMARKS-COUNT-6: remark: GEMM not lowered from its record: nest {{[01]}} of gemm_{{[a-z]+}}__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED
+// REMARKS-NOT: lowered from its record as
+//
+// Every GEMM of the run is executed on the host processor, fourteen executions in all (the
+// calls of main; gemm_two is two).
+// CPU-COUNT-14: [systolic-cc] CPU Executed: GEMM #{{[0-9]+}}
+// CPU-NOT:      FPGA Executed
+// CPU:          2928.0 -649.0 -257.0 -5 6 -1

@@ -50,12 +50,9 @@ void registerSystolicBinarySearchTileMatmulPass();
 std::unique_ptr<Pass> createSystolicMaterializeSchedulePass();
 void registerSystolicMaterializeSchedulePass();
 
-std::unique_ptr<Pass> createAffineMatmulToSystolicPass();
-void registerAffineMatmulToSystolicPass();
-
 /// --systolic-lower-from-records (LowerFromRecords.cpp): each loop nest lowered from its
-/// verified record in nest-records, and from nothing else. The backend's own pass: no
-/// recognizer of this project is run or linked.
+/// verified record in nest-records, and from nothing else. This project has no recognizer:
+/// the records, and the hand-off read with handoff=FILE, are gemm-opt's (gemm-opt-mlir).
 std::unique_ptr<Pass> createLowerFromRecordsPass();
 void registerLowerFromRecordsPass();
 
@@ -117,13 +114,6 @@ std::unique_ptr<Pass> createConv2DToFpgaPass();
 void registerConv2DToFpgaPass();
 
 //===----------------------------------------------------------------------===//
-// Registration entry point (called once from systolic-opt's main)
-//===----------------------------------------------------------------------===//
-
-void registerTestAffineMatmulDiscoveryPass();
-void registerTestIntegerLatticePass();
-
-//===----------------------------------------------------------------------===//
 // The Linalg -> FPGA pipeline (SystolicPipelines.cpp), shared by systolic-opt
 // and systolic-matmul:
 //
@@ -155,13 +145,10 @@ void registerSystolicPipelines();
 /// Dialects and bufferization external models the pipeline needs.
 void registerSystolicPipelineDialects(DialectRegistry &registry);
 
-/// The backend's passes (MLIRSystolicTransforms): everything but the recognizer of affine
-/// GEMM nests and the paths built on it.
+/// Every pass of this project (MLIRSystolicTransforms), registered once from systolic-opt's
+/// main: the lowering from records, the tiling, scheduling and cost passes, the FPGA
+/// lowerings and the pipelines.
 void registerSystolicPasses();
-
-/// The legacy frontend's passes (MLIRSystolicLegacyFrontend): --affine-matmul-to-systolic,
-/// --test-affine-matmul-discovery and --test-integer-lattice.
-void registerSystolicLegacyFrontendPasses();
 
 } // namespace systolic
 } // namespace mlir

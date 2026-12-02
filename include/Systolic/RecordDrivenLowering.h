@@ -5,17 +5,16 @@
 // that step, --systolic-lower-from-records.
 //
 // A record is written outside this project, by the recognizer and its checkers (gemm-opt,
-// or generalized-gemm-nest-report). Here it is read: checked by itself
-// (Systolic/NestRecordChecks.h), compared with the nest's own IR and turned into operand
-// views or tables (Systolic/NestRecordLowering.h), gated on aliasing and on the
-// floating-point policy, planned on the fleet and emitted (Systolic/MatmulTileLowering.h).
-// No recognizer of this project is asked whether the nest is a GEMM: the files behind this
-// header do not depend on Systolic/AffineMatmulAnalysis.h or on anything that brings it,
-// and test/Systolic/architecture_layering.mlir fails when they come to.
+// of gemm-opt-mlir). Here it is read: checked by itself (Systolic/NestRecordChecks.h),
+// compared with the nest's own IR and turned into operand views or tables
+// (Systolic/NestRecordLowering.h), gated on aliasing and on the floating-point policy,
+// planned on the fleet and emitted (Systolic/MatmulTileLowering.h). This project has no
+// recognizer to ask whether the nest is a GEMM: which nest is one is the record's to say and
+// to prove, and test/Systolic/architecture_layering.mlir fails when a recognizer comes back.
 //
-// Two callers. The records mode of --affine-matmul-to-systolic
-// (GeneralizedMatmulToSystolic.cpp, in the legacy frontend) hands over the nests its own
-// recognizer found no GEMM in. runLowerFromRecords hands over every outermost loop.
+// With handoff=FILE the front end's own verdict is read first (Systolic/FrontendHandoff.h):
+// a nest its systolic target did not accept is left as it is, with its reason. That can only
+// refuse; what it lets through is checked here as without it.
 //
 //===----------------------------------------------------------------------===//
 
@@ -45,6 +44,9 @@ struct RecordDrivenOptions {
   /// reduction for an array to run and costs one invocation per iteration, so it is left on
   /// the host unless this is set.
   bool allowScalarElementwise = false;
+  /// The front end's hand-off (Systolic/FrontendHandoff.h), or empty: with it, only a nest it
+  /// accepts is lowered.
+  std::string handoffPath;
   bool assumeNoAlias = false;
   bool allowFpReassociation = false;
   double sharedReadBytesPerCycle = 0.0;
@@ -52,18 +54,11 @@ struct RecordDrivenOptions {
   bool report = false;
 };
 
-/// Each of `nests`, in order, lowered from its record in `file`, or left as it is with a
-/// remark. A refusal is said where the record has a GEMM, or for every nest with `sayAll`.
-/// `nextGemmIndex` is the caller's numbering of the GEMMs lowered through a plan. Fails only
-/// on a hard error, which has been reported.
-LogicalResult lowerNestsFromRecords(ModuleOp module, const RecordDrivenOptions &options,
-                                    const NestRecordFile &file, const BoundNests &bound,
-                                    ArrayRef<Operation *> nests, const SystolicFleet &fleet,
-                                    unsigned indexWidth, int64_t &nextGemmIndex, bool sayAll);
-
 /// --systolic-lower-from-records: every outermost loop of every function of `module`, as the
-/// module stands, lowered from its record in the file `recordsPath`, or left as it is. Fails
-/// when the file is no file of records, the fleet is ill-formed, or a lowering fails hard.
+/// module stands, lowered from its record in the file `recordsPath`, or left as it is with a
+/// remark: where the record has a GEMM, or for every nest with options.report. Fails when
+/// the file is no file of records, the hand-off (options.handoffPath) is none, the fleet is
+/// ill-formed, or a lowering fails hard; each has been reported.
 LogicalResult runLowerFromRecords(ModuleOp module, StringRef recordsPath,
                                   const RecordDrivenOptions &options);
 

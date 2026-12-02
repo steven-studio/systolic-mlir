@@ -1,8 +1,10 @@
 //===- SystolicTilePlan.cpp - The binary-search tile plan of one GEMM -----===//
 //
 // Moved out of SystolicBinarySearchTileMatmulPass.cpp unchanged in substance,
-// so that the affine path (AffineMatmulToSystolic.cpp) decomposes, assigns
-// and schedules a GEMM exactly as the linalg path does.
+// so that the affine path of the time (the legacy frontend's pass, since
+// removed) decomposed, assigned and scheduled a GEMM exactly as the linalg
+// path does. What reads it now: the linalg path and, through
+// Systolic/MatmulTileLowering.h, the lowering from records.
 //
 //===----------------------------------------------------------------------===//
 

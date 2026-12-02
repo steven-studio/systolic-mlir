@@ -1,4 +1,4 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
 // What a compiled program does when the runtime under an offloaded call
 // fails, and when it returns a wrong result without failing. The software
@@ -8,8 +8,8 @@
 // result the runtime does not report is a NUMERICAL MISMATCH (exit 4), and
 // only --verify can see it.
 //
-// RUN: %systolic-cc --fp-reassociation --verify %s -o %t.verify > /dev/null 2>&1
-// RUN: %systolic-cc --fp-reassociation %s -o %t.plain > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/faults.json --fp-reassociation --verify %s -o %t.verify > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/faults.json --fp-reassociation %s -o %t.plain > /dev/null 2>&1
 //
 // No fault: correct.
 // RUN: %t.verify 2>&1 | FileCheck %s --check-prefix=CLEAN

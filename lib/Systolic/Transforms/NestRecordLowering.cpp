@@ -1102,8 +1102,8 @@ FailureOr<RecordDrivenGemm> analyzeRecordDrivenNestAs(const NestRecordFile &file
                                                       bool allowScalarElementwise, RecordReading reading,
                                                       OtherReading &other, bool &gateRefused, std::string &why) {
   // ---------------------------------------------------------------------------------
-  // The record by itself, as stage 2 checks it (NestRecordGate.h); for the tables, a record
-  // VERIFIED but for the closed forms of its views.
+  // The record by itself (Systolic/NestRecordChecks.h); for the tables, a record VERIFIED
+  // but for the closed forms of its views.
   // ---------------------------------------------------------------------------------
   RecordAtNest at = checkRecordAtNest(file, bound, anchor, indexWidth, /*unmappedViews=*/true, reading);
   if (!at.usable) {

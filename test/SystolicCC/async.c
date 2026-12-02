@@ -1,4 +1,4 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
 // The same program as program.c compiled with --submission async: every
 // offloaded function calls the asynchronous runtime (fpga_gemm_begin, one
@@ -12,7 +12,7 @@
 // stays failed until the session is closed, so every later GEMM of the
 // program falls back to the CPU as well.
 //
-// RUN: %systolic-cc --submission async --fp-reassociation --verify --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: %systolic-cc --nest-records %S/Inputs/async.json --submission async --fp-reassociation --verify --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
 // RUN: grep -c 'llvm.call @fpga_tile_submit' %t.systolic/50-fpga.mlir | FileCheck %s --check-prefix=SUBMITS
 // RUN: grep -c 'llvm.call @fpga_gemm_wait' %t.systolic/50-fpga.mlir | FileCheck %s --check-prefix=WAITS
 // RUN: not grep -q 'fpga_matmul_tiled_auto_scheduled' %t.systolic/50-fpga.mlir
@@ -101,9 +101,9 @@ int main(void) {
   return 0;
 }
 
-// PLAN-DAG: async.c:{{[0-9]+}}:1: note: 'matmul' is offloaded: 10 systolic tile invocation(s)
-// PLAN-DAG: async.c:{{[0-9]+}}:1: note: 'product' is offloaded: 27 systolic tile invocation(s)
-// PLAN-DAG: async.c:{{[0-9]+}}:1: note: 'scale' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
+// PLAN-DAG: async.c:{{[0-9]+}}:1: note: 'matmul' is offloaded: 10 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: async.c:{{[0-9]+}}:1: note: 'product' is offloaded: 27 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
+// PLAN-DAG: async.c:{{[0-9]+}}:1: note: 'scale' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of scale__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no multiply-accumulate
 // PLAN:     wrote {{.*}} (2 function(s) offloaded, runtime: software model, NOT the FPGA, asynchronous submission (fpga_tile_submit per tile, one fpga_gemm_wait per GEMM)
 //
 // VERIFY:      matmul (async.c:{{[0-9]+}}): verified: 256 elements equal the CPU reference (bitwise)

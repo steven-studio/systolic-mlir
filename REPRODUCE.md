@@ -21,7 +21,10 @@
   ▼
 systolic-cfront（clang 24 AST → MLIR，逐函式處理）
   ▼
-仿射 GEMM 辨識與精確分割（--affine-matmul-to-systolic）
+gemm-opt（gemm-opt-mlir，外部執行檔）：逐函式辨識並驗證 GEMM，寫出 records；
+再以 --target=systolic 對每個迴圈巢狀給出交接結果（accepted／refused）
+  ▼
+由 record 降階並精確分割（--systolic-lower-from-records，讀 records 與交接結果）
   ▼
 Systolic 降階：每次呼叫以 systolic.matmul_tile 表示，排程至
 1x8x8 + 3x4x4 加速器群，依 K_MAX = 16 分段歸約（--lower-systolic-matmul-tile-to-fpga）
@@ -158,9 +161,12 @@ cd ~/work/systolic-mlir
 # 請替換為實際安裝的工具鏈路徑。
 LLVM24_BUILD_DIR=/path/to/llvm24/build
 CLANG24=/path/to/clang24
-bash scripts/reproducibility/build.sh --llvm-build "$LLVM24_BUILD_DIR" --clang "$CLANG24"
+GEMM_OPT=/path/to/gemm-opt-mlir/build/bin/gemm-opt
+bash scripts/reproducibility/build.sh --llvm-build "$LLVM24_BUILD_DIR" --clang "$CLANG24" --gemm-opt "$GEMM_OPT"
 # LLVM24_BUILD_DIR 包含 lib/cmake/llvm 與 lib/cmake/mlir；
-# CLANG24 的版本輸出須包含 "clang version 24."。
+# CLANG24 的版本輸出須包含 "clang version 24."；
+# GEMM_OPT 是 gemm-opt-mlir 建出的 gemm-opt：systolic-cc 編譯含 GEMM 的 C 程式時執行它
+# （只執行、不連結）。舊前端移除後，沒有它就沒有任何迴圈巢狀可以交接給 FPGA。
 ```
 
 此腳本執行：
@@ -168,7 +174,7 @@ bash scripts/reproducibility/build.sh --llvm-build "$LLVM24_BUILD_DIR" --clang "
 ```bash
 cmake -G Ninja -S . -B build -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
   -DLLVM_DIR="$LLVM24_BUILD_DIR/lib/cmake/llvm" -DMLIR_DIR="$LLVM24_BUILD_DIR/lib/cmake/mlir" \
-  -DSYSTOLIC_CFRONT_CLANG="$CLANG24"
+  -DSYSTOLIC_CFRONT_CLANG="$CLANG24" -DSYSTOLIC_GEMM_OPT="$GEMM_OPT"
 cmake --build build
 ```
 
@@ -739,9 +745,17 @@ MATCH: NO
 
 ## 18. Generalized GEMM records mode 實板驗證（2026-11-20）
 
+> **舊前端移除後的註記（分支 `feat/cut-legacy-frontend`）：** 18.4 是 2026-11-20 以當時的入口
+> `--affine-matmul-to-systolic="nest-records=FILE record-driven=true"` 量得的實板紀錄。該入口已隨舊前端移除；
+> 同一份降階程式碼的現行入口是 `--systolic-lower-from-records="nest-records=FILE"`，18.2 的腳本
+> （`nest_*_e2e.py`、`board_records_e2e.py`）已改用它，指令列不變。腳本的 `records`、`off` 兩個變體
+> （舊前端自己的辨識器）已移除，保留 `driven`／`stale`／`unauthorized`（`nest_carried_e2e.py` 另有 `searchless`）。
+> 新入口在軟體 Runtime 模型上的重跑結果見 `RECORDS_COVERAGE_SUMMARY.md` 第 12 節；**尚未在實板上重跑**，
+> 要重現 18.4 的數字本身，請在 `feat/p4b-coordinates` 或更早的提交上執行。
+
 ### 18.1. 範圍
 
-Records mode（`--affine-matmul-to-systolic="nest-records=FILE record-driven=true"`，見 `docs/GENERALIZED_GEMM_SCOPE.md` stage 3）以研究端工具寫出的 records 降階 GEMM，路徑為 `formulas`（record 的視圖閉式）或 `tables`（nest 自身位址的常數表）。`systolic-cc` 沒有此選項，C 程式不會走這條路徑；研究端 CTest（`generalized-gemm-nest-*-e2e`）只連結軟體 Runtime 模型。`research/generalized-gemm/test/fuzz/board_records_e2e.py` 補上實板：沿用研究端 E2E 已降階的 `driven` 變體目標檔（`70-sync.o`、`70-async.o`），改與 `board_stats.c` + `libsystolic_fpga_runtime.a` + 系統 libftdi1 連結（與 `systolic-cc --runtime=board` 相同），以研究端 driver 的 C 參考逐元素比對。它不是 CTest，需要已燒錄的開發板。
+由 record 降階（現行入口 `--systolic-lower-from-records="nest-records=FILE"`；2026-11-20 時為 `--affine-matmul-to-systolic="nest-records=FILE record-driven=true"`，見 `docs/GENERALIZED_GEMM_SCOPE.md` stage 3）以研究端工具寫出的 records 降階 GEMM，路徑為 `formulas`（record 的視圖閉式）或 `tables`（nest 自身位址的常數表）。`systolic-cc` 沒有此選項，C 程式不會走這條路徑；研究端 CTest（`generalized-gemm-nest-*-e2e`）只連結軟體 Runtime 模型。`research/generalized-gemm/test/fuzz/board_records_e2e.py` 補上實板：沿用研究端 E2E 已降階的 `driven` 變體目標檔（`70-sync.o`、`70-async.o`），改與 `board_stats.c` + `libsystolic_fpga_runtime.a` + 系統 libftdi1 連結（與 `systolic-cc --runtime=board` 相同），以研究端 driver 的 C 參考逐元素比對。它不是 CTest，需要已燒錄的開發板。
 
 選定 10 個案例：`drv_formulas`、`drv_tables_flat`（memref）、`scf_gemm`、`scf_tables_perm`、`scf_chain`（scf.for）、`whl_ne_bigger`、`whl_chain`、`whl_tables_flat`（scf.while）、`car_iter`、`car_tables_while`（carried 下標）；6 個 formulas、4 個 tables，維度 16×8×12，`scf_chain`／`whl_chain` 另含 16×8×8。每案兩組資料（整數值，須逐位元相同；隨機值，須在數值合約界限內）× sync／async，共 4 次執行。
 

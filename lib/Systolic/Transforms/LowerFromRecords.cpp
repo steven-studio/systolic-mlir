@@ -3,17 +3,15 @@
 // The pass of the backend that reads verified records and nothing else: every outermost
 // loop of the module is lowered to systolic.matmul_tile from its record in nest-records
 // (Systolic/RecordDrivenLowering.h), or left as it is with the reason. The records are
-// written outside this project (`gemm-opt`, whose `--target=systolic` names this pass's
-// input, or generalized-gemm-nest-report); which nest is a GEMM is theirs to say and to
-// prove. What stays here is what a lowering owes whatever told it so: the record's own
-// checks and its binding to the nest in front of it, the nest's own index arithmetic against
-// the record's views, the alias gate, the floating-point policy, and the exact partition of
-// the plan's tiles.
+// written outside this project, by `gemm-opt` of gemm-opt-mlir, whose `--target=systolic`
+// names this pass's input; which nest is a GEMM is theirs to say and to prove, and with
+// handoff=FILE that target's verdict is read too (Systolic/FrontendHandoff.h). What stays
+// here is what a lowering owes whatever told it so: the record's own checks and its binding
+// to the nest in front of it, the nest's own index arithmetic against the record's views,
+// the alias gate, the floating-point policy, and the exact partition of the plan's tiles.
 //
-// This file and the ones it calls do not depend on the affine recognizer
-// (Systolic/AffineMatmulAnalysis.h) or on the paths built on it; the pass is registered by
-// the backend's library, which links without the legacy frontend
-// (test/Systolic/architecture_layering.mlir, tools/systolic-backend-link).
+// This project has no recognizer of its own: the one it had (the legacy frontend) is gone,
+// and test/Systolic/architecture_layering.mlir fails when a file comes to name it again.
 //
 //===----------------------------------------------------------------------===//
 
@@ -55,6 +53,14 @@ struct LowerFromRecordsPass : public PassWrapper<LowerFromRecordsPass, Operation
                      "lowered only where its record is about this nest of this input (its "
                      "binding), complete and verified, and the nest's own checks pass"),
       llvm::cl::init("")};
+  Option<std::string> handoff{
+      *this, "handoff",
+      llvm::cl::desc("The front end's hand-off of the module's loop nests, as `gemm-opt "
+                     "--target=systolic` writes it. With it, a nest is lowered only where that "
+                     "target accepted the nest's contract, for this nest's binding and at this "
+                     "module's index width; every other nest is left with its reason. It can "
+                     "only refuse: an accepted nest is still checked here"),
+      llvm::cl::init("")};
   Option<int64_t> recordTableBudget{
       *this, "record-table-budget",
       llvm::cl::desc("The most iterations a nest's domain may have for the tables of its "
@@ -68,8 +74,6 @@ struct LowerFromRecordsPass : public PassWrapper<LowerFromRecordsPass, Operation
                      "the nest's order. Off by default: such a nest has no reduction for an array "
                      "to run, and each iteration costs an invocation; it is then left as it is"),
       llvm::cl::init(false)};
-  // The options below are --affine-matmul-to-systolic's, under its names and with its
-  // defaults: the same lowering reads them.
   Option<bool> assumeNoAlias{
       *this, "assume-no-alias",
       llvm::cl::desc("Assume that A and B never overlap C. Without it, the operands must be "
@@ -113,6 +117,7 @@ struct LowerFromRecordsPass : public PassWrapper<LowerFromRecordsPass, Operation
     RecordDrivenOptions options;
     options.recordTableBudget = recordTableBudget;
     options.allowScalarElementwise = scalarElementwise;
+    options.handoffPath = handoff.getValue();
     options.assumeNoAlias = assumeNoAlias;
     options.allowFpReassociation = allowFpReassociation;
     options.sharedReadBytesPerCycle = sharedReadBytesPerCycle;

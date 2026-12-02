@@ -30,13 +30,13 @@
 // lit runs it on the software model of the runtime (NOT the FPGA): a check
 // that the example compiles, is offloaded and computes the right result.
 //
-// REQUIRES: cfront-clang
-// RUN: %systolic-cc --cost-model v1 --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// REQUIRES: cfront-clang, gemm-opt
+// RUN: %systolic-cc --nest-records %S/Inputs/gemm_example.json --cost-model v1 --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
 // PLAN: note: 'gemm' is offloaded: 54 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet
 // RUN: %t | FileCheck %s
 // Cost Model V2 (the default) decomposes the same GEMM into 5 8x8 and 10
 // 4x4 tiles, K folded three times each: 45 invocations, the same result.
-// RUN: %systolic-cc --fp-reassociation --explain %s -o %t.v2 2>&1 | FileCheck %s --check-prefix=PLANV2
+// RUN: %systolic-cc --nest-records %S/Inputs/gemm_example.json --fp-reassociation --explain %s -o %t.v2 2>&1 | FileCheck %s --check-prefix=PLANV2
 // PLANV2: note: 'gemm' is offloaded: 45 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet
 // RUN: %t.v2 | FileCheck %s
 // CHECK: [systolic-cc] CPU Executed: GEMM #1

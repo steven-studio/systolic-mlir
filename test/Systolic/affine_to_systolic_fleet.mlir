@@ -1,4 +1,4 @@
-// RUN: systolic-opt --systolic-declare-fpga-fleet --affine-matmul-to-systolic=allow-fp-reassociation=true \
+// RUN: systolic-opt --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/affine_to_systolic_fleet.json allow-fp-reassociation=true" \
 // RUN:   -split-input-file %s | FileCheck %s
 
 // An affine GEMM on the 1x8x8 + 3x4x4 fleet: the recognized nest is
@@ -154,16 +154,17 @@ func.func @repeated(%A: memref<8x8xf32> {llvm.noalias},
 // -----
 
 // The leading extent of a C array parameter is not part of its type
-// (float A[][16] is float (*)[16]), so a C front end gives memref<?x16xf32>.
-// The views hold exactly the elements the nest reads and writes, so they are
-// in bounds whenever the nest is; a static extent the accesses provably
-// exceed is still refused (affine_to_systolic_refused.mlir, @out_of_bounds).
+// (float A[][16] is float (*)[16]), so a C front end gives memref<?x16xf32>
+// unless it is told the extent (systolic-cc has it write static extents:
+// systolic-cfront --static-extents). gemm-opt verifies nothing of a nest over
+// arrays of a run-time extent (its record is NOT_VERIFIED), so nothing is
+// lowered and the loops stay.
 
 // CHECK-LABEL: func.func @dynamic_rows
-// CHECK:       %[[AV:.*]] = memref.subview %arg0[0, 0] [16, 16] [1, 1] : memref<?x16xf32> to memref<16x16xf32, strided<[16, 1]>>
-// CHECK:       bufferization.to_tensor %[[AV]] restrict : memref<16x16xf32, strided<[16, 1]>> to tensor<16x16xf32>
-// CHECK-COUNT-10: systolic.matmul_tile {{.*}} on @acc_
-// CHECK:       bufferization.materialize_in_destination
+// CHECK-NOT:   systolic.matmul_tile
+// CHECK:       affine.for
+// CHECK-NOT:   systolic.matmul_tile
+// CHECK:       return
 func.func @dynamic_rows(%A: memref<?x16xf32> {llvm.noalias},
                         %B: memref<?x16xf32> {llvm.noalias},
                         %C: memref<?x16xf32> {llvm.noalias}) {

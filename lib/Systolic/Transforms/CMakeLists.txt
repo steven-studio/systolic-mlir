@@ -1,24 +1,17 @@
-# Two libraries, and one direction between them.
+# One library, the backend: the lowering of a GEMM to systolic.matmul_tile from its verified
+# record (--systolic-lower-from-records), the steps every lowering shares, the plan and its
+# schedule, the cost models, the FPGA lowerings and the pipelines.
 #
-#   MLIRSystolicTransforms      The backend: the lowering of a GEMM to systolic.matmul_tile
-#                               from its verified record (--systolic-lower-from-records), the
-#                               steps every lowering shares, the plan and its schedule, the
-#                               cost models, the FPGA lowerings and the pipelines.
-#   MLIRSystolicLegacyFrontend  The recognizer of affine GEMM nests and the paths built on it
-#                               (--affine-matmul-to-systolic), below. It links the backend.
-#
-# The sources of both stay in this directory (the frontend is set apart, not moved), so each
-# target says PARTIAL_SOURCES_INTENDED: LLVM's check that a directory's one target lists
-# every source in it does not apply, and a new file has to be added to one list by hand.
-#
-# The backend links nothing of the legacy frontend: tools/systolic-backend-link is an
-# executable of the backend's passes alone, and fails to link when that stops being so.
+# It holds no recognizer. Which loop nest is a GEMM is said and proved outside this project,
+# by gemm-opt of gemm-opt-mlir, whose records and hand-off the lowering reads. The recognizer
+# of affine GEMM nests this directory had (the legacy frontend, a library of its own) is
+# gone; test/Systolic/architecture_layering.mlir fails when a file names it again.
 add_mlir_dialect_library(MLIRSystolicTransforms
-  PARTIAL_SOURCES_INTENDED
   MatmulTileLowering.cpp
   NestRecordChecks.cpp
   RecordDrivenLowering.cpp
   LowerFromRecords.cpp
+  FrontendHandoff.cpp
   NestBinding.cpp
   NestRecordLowering.cpp
   BoostNoExceptions.cpp
@@ -79,42 +72,4 @@ add_mlir_dialect_library(MLIRSystolicTransforms
   MLIRSCFToControlFlow
   MLIRControlFlowToLLVM
   MLIRReconcileUnrealizedCasts
-)
-
-add_mlir_dialect_library(MLIRSystolicLegacyFrontend
-  PARTIAL_SOURCES_INTENDED
-  AffineMatmulToSystolic.cpp
-  GeneralizedMatmulToSystolic.cpp
-  AffineMatmulAnalysis.cpp
-  NestRecordGate.cpp
-  AffineMatmulPartitioning.cpp
-  GeneralAffineMatmul.cpp
-  KernelCosetLowering.cpp
-  RankPartitionExactInclusion.cpp
-  RankPartitionRecognizedMacAdapter.cpp
-  RankPartitionDeviceJobLowering.cpp
-  TestAffineMatmulDiscovery.cpp
-  IntegerLattice.cpp
-  TestIntegerLattice.cpp
-  LegacyFrontendPasses.cpp
-
-  ADDITIONAL_HEADER_DIRS
-  ${PROJECT_SOURCE_DIR}/include/Systolic
-
-  DEPENDS
-  MLIRSystolicOpsIncGen
-
-  LINK_LIBS PUBLIC
-  MLIRSystolicTransforms
-  MLIRSystolic
-  MLIRAffineDialect
-  MLIRAffineAnalysis
-  MLIRAffineUtils
-  MLIRPresburger
-  MLIRSCFDialect
-  MLIRTensorDialect
-  MLIRArithDialect
-  MLIRMemRefDialect
-  MLIRBufferizationDialect
-  MLIRPass
 )

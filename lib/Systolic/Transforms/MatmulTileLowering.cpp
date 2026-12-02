@@ -2,9 +2,10 @@
 //
 // The alias gate, an operand's view, an operand gathered through a table, the hardware
 // plan's tiles, their emission and the write-back: see Systolic/MatmulTileLowering.h. The
-// alias gate, the operand's view and the offsets of a view were AffineMatmulToSystolic.cpp's
-// own; the plan, the tiles and the write-back were written out once in the dense lowering
-// and once in the lowering from records; the tables were the lowering from records' own.
+// alias gate, the operand's view and the offsets of a view were the legacy frontend's pass's
+// own (that pass is removed); the plan, the tiles and the write-back were written out once in
+// the dense lowering and once in the lowering from records; the tables were the lowering
+// from records' own.
 //
 //===----------------------------------------------------------------------===//
 

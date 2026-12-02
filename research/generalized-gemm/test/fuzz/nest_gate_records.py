@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Stage 2 (docs/GENERALIZED_GEMM_SCOPE.md): the records the production gate's tests read.
+"""The records the tests of the lowering from records read (test/Systolic/nest_records*.mlir).
 
-The production tests cannot run the research tool, so the records they read are files in
+The backend's tests cannot run the research tool, so the records they read are files in
 test/Systolic/Inputs, written by this script from the tool's own output and nothing else:
 
   nest_records.json               what generalized-gemm-nest-report says of
@@ -40,7 +40,7 @@ nest_records.json, one edited field each.
 
   --write   make the files in the tree
   --check   make them in a scratch directory; each must equal the file in the tree, byte for
-            byte, or the production tests no longer read what the research tool says today
+            byte, or the backend's tests no longer read what the research tool says today
   --jobs N  run at most N of the tool at once (by default, one per file)
   --only A,B  make or check these files only
 """

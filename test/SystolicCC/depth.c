@@ -1,4 +1,4 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 // This fixture isolates the established fast-path decisions and their
 // intentional refusals; all existing assertions remain in force. Automatic
 // general fallback is independently tested by general_affine.c without opt-in.
@@ -16,17 +16,17 @@
 // stand-in for a successful board run); SOFT_RUNTIME_FAULT=fail makes one
 // invocation fail.
 //
-// RUN: env SYSTOLIC_CC_TEST_FAST_PATH_ONLY=1 %systolic-cc --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: %systolic-cc --nest-records %S/Inputs/depth.json --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
 // PLAN-DAG: note: 'd3' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'd4_outer' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 2 invocation(s) per call (the loops around them repeat them)
 // PLAN-DAG: note: 'd4_mid' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 3 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'd4_illegal' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: loop 3 of the nest repeats the accumulation inside it, and moving it outward is not a legal loop interchange (it would reorder dependent iterations))
+// PLAN-DAG: note: 'd4_illegal' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of d4_illegal__systolic_kernel: a loop that repeats the GEMM is inside a loop of K, and moving it out would change the order of each cell's sum)
 // PLAN-DAG: note: 'd4_splitk' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'd5_tiled' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'd6_tiled' is offloaded: 20 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'd7' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 6 invocation(s) per call (the loops around them repeat them)
 // PLAN-DAG: note: 'd8' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'ng_ewise5' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
+// PLAN-DAG: note: 'ng_ewise5' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of ng_ewise5__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the contract has 5 batch levels, and the lowering keeps one to
 // PLAN-DAG: note: 'ng_batched' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 2 invocation(s) per call (the loops around them repeat them)
 // PLAN-DAG: note: 'ng_skew' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 16 invocation(s) per call (the loops around them repeat them)
 // PLAN-DAG: note: 'ng_matvec4' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 8 invocation(s) per call (the loops around them repeat them)
@@ -120,7 +120,7 @@
 //
 // With --verify every offloaded call is also compared with the function as
 // written, run on the CPU.
-// RUN: env SYSTOLIC_CC_TEST_FAST_PATH_ONLY=1 %systolic-cc --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/depth.json --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.v 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
 // VERIFY-COUNT-9: verified:
 // VERIFY-NOT:     MISMATCH

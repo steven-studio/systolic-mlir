@@ -1,4 +1,4 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
 // K = 1: a GEMM whose reduction has exactly one logical iteration (the
 // requirement of 2026-10-18; SQ-4 decided 2026-10-15). C[i][j] += A[i][0] * B[0][j]
@@ -12,20 +12,23 @@
 //   k1_loop       for (k = 2; k < 3) C[i][j] += A[i][k] * B[k][j]   a reduction loop of one iteration
 //   k1_batched    C[b][i][j] += A[b][i][0] * B[b][0][j]  K = 1 per batch value
 //   k1_rect       C[i][j] += A[i][3] * B[3][j], 8 x 5    M != N, the reduction index a constant 3
-//   k1_oob        C[i][j] += A[i][4] * B[0][j], A 4 x 4  A[i][4] is out of bounds: refused (PROVEN_INVALID), stays on
-//                                                        the host (compiled, not executed: the access is undefined)
-//   k1_alias      A[i][j] += A[i][0] * B[0][j]           the output overlaps A: refused, host
+//   k1_oob        C[i][j] += A[i][4] * B[0][j], A 4 x 4  A[i][4] is out of bounds: gemm-opt verifies nothing of the nest,
+//                                                        its record is NOT_VERIFIED, and it stays on the host (compiled,
+//                                                        not executed: the access is undefined)
+//   k1_alias      A[i][j] += A[i][0] * B[0][j]           the output overlaps A: the record's fold is refuted, host
+//
+// The records are Inputs/affine_k1.json, as gemm-opt writes them of this file (Inputs/README.md).
 //
 // NO REAL HARDWARE HERE: the software runtime model computes every tile;
 // SOFT_RUNTIME_MOCK_HARDWARE=1 makes it claim to be the FPGA.
 //
-// RUN: %systolic-cc --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_k1.json --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
 // PLAN-DAG: note: 'k1_const' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'k1_loop' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
 // PLAN-DAG: note: 'k1_batched' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 2 invocation(s) per call (the loops around them repeat them)
 // PLAN-DAG: note: 'k1_rect' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet{{$}}
-// PLAN-DAG: note: 'k1_oob' stays on the host: {{.*}}A is accessed out of bounds along dimension 1)
-// PLAN-DAG: note: 'k1_alias' stays on the host: {{.*}}A may overlap C
+// PLAN-DAG: note: 'k1_oob' stays on the host: {{.*}}the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED
+// PLAN-DAG: note: 'k1_alias' stays on the host: {{.*}}the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED: the ordered fold is not verified: Theorem 13 is REFUTED
 // PLAN: wrote {{.*}} (4 function(s) offloaded
 //
 // RUN: %t > %t.soft
@@ -40,7 +43,7 @@
 // ALL: PASS: 0 differ
 //
 // Every offloaded call also against the function as written, on the CPU:
-// RUN: %systolic-cc --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_k1.json --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.v 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
 // VERIFY-COUNT-4: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY-NOT: MISMATCH

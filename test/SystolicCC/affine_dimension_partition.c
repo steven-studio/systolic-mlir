@@ -1,124 +1,106 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
-// Dimension-intersection partitioning (docs/AFFINE_GEMM_MAPPING.md section 21,
-// 2026-10-19): when C, A and B have more loop dimensions than one GEMM's
-// M, N, K, the loops each operand reads classify them. A loop read by all
-// three is a batch loop (unchanged); the extra loops of C and A (B shared),
-// of C and B (A shared), and the loops read by C only (both shared) partition
-// the GEMM into independent slabs of C, each one GEMM; a loop read by both
-// factors and not by C is a second reduction coordinate (a partial-C
-// reduction: refused), one read by one factor only a broadcast (refused), and
-// a partition whose slabs would overlap is refused.
+// Nests in which C, A and B have more loop dimensions than one GEMM's M, N and K: loops read
+// by all three operands, extra loops of C and one factor, loops read by C only, loops both
+// factors read and C does not, loops one factor alone reads, and outputs whose slabs meet in
+// C. The legacy frontend this project had partitioned such a nest into slabs of C, each one
+// GEMM, with batch loops, reduction batch loops and ordered output batches, and offloaded 27
+// kernels of this file. From records, six are offloaded (triple, triple_two,
+// k1_triple_outer, skewed_a, overlap_c and coupled_k) and the others stay on the host, each
+// for the reason its note gives: the nest reads an operand at an index the lowering does not
+// read as an affine form of its loops, the record is of an assignment (NO_GEMM) or of a
+// family gemm-opt's systolic target does not hand off, or its fold is refuted. That is a gap
+// of the records, not an error: what is checked here is that the six offloaded kernels equal
+// the loops as written bit for bit and that the rest are refused safely, run on the CPU and
+// are right. Each kernel is compared bitwise with a CPU reference that runs the loops as
+// written on integer-valued data (the factors without zeros) with a NONZERO initial C.
 //
-// RE-DECIDED 2026-10-21 (docs section 23, reduction-batch partitioning on by
-// default): the two refusals above for C += A * B were policies of section 21.
-// A loop C does not read (a second contraction loop, a one-factor loop, or a
-// loop of a coupled reduction subscript) is now a reduction batch loop (RB):
-// for each of its values one GEMM with offset factor views, accumulated into
-// the same slab of C in order. ab_extra, partial_with_triple, coupled_k and
-// a_only are offloaded for that reason (each case says which loop is RB and
-// which is K). Assignments never get reduction batches (assign_overwrite still
-// stays on the host). Each offloaded kernel is
-// compared bitwise with a CPU reference that runs the loops as written on
-// integer-valued data (the factors without zeros) with a NONZERO initial C.
-//
-// RE-DECIDED 2026-10-21 (docs section 25, ordered output batches of a non-injective C):
-// overlap_c, flat_collision and merged_c are offloaded. Each is an accumulation whose
-// partition loop p (loop 0, demoted to a batch loop) is the outermost loop of the nest,
-// so the batches run in the order written: batch p reads its slab of C, adds its tile
-// (3 x 5 x 4, two tile invocations on the fleet) and writes it back before batch p + 1
-// reads it. overlap_c (C[p + i][j]) and flat_collision (C[4p + 5i + j]) write elements
-// of C in both batches (rows 1 and 2; C[4] .. C[14]), each receiving both batches'
-// nonzero contributions in program order; merged_c (C[3p + i][j]) was refused as a
-// merged output dimension and its slabs are in fact disjoint. Within one tile the
-// outputs are distinct (G2). The assignment twins overlap_c_assign,
-// flat_collision_assign and merged_c_assign stay on the host (the ordered output
-// batches are made for accumulations only; merged_c_assign writes every element once
-// and is refused by the disjointness rule as before -- valid, not constructed).
+// The records are Inputs/affine_dimension_partition.json, as gemm-opt writes them of this
+// file (Inputs/README.md).
 //
 // NO REAL HARDWARE HERE: the software runtime model computes every tile;
 // SOFT_RUNTIME_MOCK_HARDWARE=1 makes it claim to be the FPGA.
 //
-// RUN: %systolic-cc --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
-// PLAN-DAG: note: 'triple' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'ca_extra' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'cb_extra' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'triple_two' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 12 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'ca_extra_two' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 12 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'cb_extra_two' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 12 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'mixed_triple_ca' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 8 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'ca_plus_cb' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 8 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'permuted' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'offset_batch' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'strided_batch' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'k1_outer_batch' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'k1_triple_outer' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'rank1_mixed' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'rectangular' is offloaded: 3 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 6 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'skewed_a' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'merged_a' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'c_only' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'ca_assign' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'inner_partition' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'ab_extra' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'assign_overwrite' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: two iterations of the assignment C = A * B write the same element of C
-// PLAN-DAG: note: 'cross_alias' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: A may overlap C
-// PLAN-DAG: note: 'overlap_c' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'coupled_k' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'c_as_factor' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: B may overlap C
-// PLAN-DAG: note: 'flat_collision' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'a_only' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'oob_c' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: C is accessed out of bounds along dimension 2)
-// PLAN-DAG: note: 'merged_c' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'partial_with_triple' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 8 invocation(s) per call (the loops around them repeat them)
-// PLAN-DAG: note: 'overlap_c_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// PLAN-DAG: note: 'flat_collision_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// PLAN-DAG: note: 'merged_c_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it{{$}}
-// PLAN: wrote {{.*}} (27 function(s) offloaded
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_dimension_partition.json --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// PLAN-DAG: note: 'triple' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 'ca_extra' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of ca_extra__systolic_kernel: the nest reads C at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'cb_extra' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of cb_extra__systolic_kernel: the nest reads C at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'triple_two' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 12 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 'ca_extra_two' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of ca_extra_two__systolic_kernel: the nest reads C at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'cb_extra_two' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of cb_extra_two__systolic_kernel: the nest reads C at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'mixed_triple_ca' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of mixed_triple_ca__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record is VERIFIED_NOT_MAPPED, and not only for views
+// PLAN-DAG: note: 'ca_plus_cb' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of ca_plus_cb__systolic_kernel: the nest reads C at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'permuted' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of permuted__systolic_kernel: the nest reads C at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'offset_batch' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of offset_batch__systolic_kernel: the nest reads C at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'strided_batch' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of strided_batch__systolic_kernel: the nest reads C at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'k1_outer_batch' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of k1_outer_batch__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record is VERIFIED_NOT_MAPPED, and not only for views
+// PLAN-DAG: note: 'k1_triple_outer' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 'rank1_mixed' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of rank1_mixed__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record is VERIFIED_NOT_MAPPED, and not only for views
+// PLAN-DAG: note: 'rectangular' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of rectangular__systolic_kernel: the nest reads C at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'skewed_a' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 6 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 'merged_a' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of merged_a__systolic_kernel: the nest reads C at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'c_only' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of c_only__systolic_kernel: the nest reads C at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'ca_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of ca_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'inner_partition' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of inner_partition__systolic_kernel: the nest reads C at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'ab_extra' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of ab_extra__systolic_kernel: the nest reads A at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'assign_overwrite' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of assign_overwrite__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'cross_alias' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of cross_alias__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED: the ordered fold is not
+// PLAN-DAG: note: 'overlap_c' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 6 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 'coupled_k' is offloaded: 2 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 4 invocation(s) per call (the loops around them repeat them){{$}}
+// PLAN-DAG: note: 'c_as_factor' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of c_as_factor__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED: the ordered fold is not
+// PLAN-DAG: note: 'flat_collision' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of flat_collision__systolic_kernel: two cells of C share an address: the view of C is not one to one)
+// PLAN-DAG: note: 'a_only' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of a_only__systolic_kernel: the nest reads A at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'oob_c' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of oob_c__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NOT_VERIFIED: no candidate for the nest: the
+// PLAN-DAG: note: 'merged_c' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of merged_c__systolic_kernel: the nest reads A at an index the lowering cannot read as an affine form of its loops)
+// PLAN-DAG: note: 'partial_with_triple' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of partial_with_triple__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record is VERIFIED_NOT_MAPPED, and not only for
+// PLAN-DAG: note: 'overlap_c_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of overlap_c_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'flat_collision_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of flat_collision_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN-DAG: note: 'merged_c_assign' stays on the host: no GEMM the systolic arrays can run was recognized in it (line {{[0-9]+}}: nest 0 of merged_c_assign__systolic_kernel: the front end (gemm-opt --target=systolic) did not hand the nest off: the record's status is NO_GEMM: the nest has no
+// PLAN: wrote {{.*}} (6 function(s) offloaded
 //
 // RUN: %t > %t.soft
 // RUN: FileCheck %s --check-prefix=ALL --input-file=%t.soft
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t > %t.mock
 // RUN: FileCheck %s --check-prefix=ALL --input-file=%t.mock
 // ALL: [case] triple: equal, offloaded (4)
-// ALL: [case] ca_extra: equal, offloaded (4)
-// ALL: [case] cb_extra: equal, offloaded (4)
+// ALL: [case] ca_extra: equal, NOT OFFLOADED (0)
+// ALL: [case] cb_extra: equal, NOT OFFLOADED (0)
 // ALL: [case] triple_two: equal, offloaded (12)
-// ALL: [case] ca_extra_two: equal, offloaded (12)
-// ALL: [case] cb_extra_two: equal, offloaded (12)
-// ALL: [case] mixed_triple_ca: equal, offloaded (8)
-// ALL: [case] ca_plus_cb: equal, offloaded (8)
-// ALL: [case] permuted: equal, offloaded (4)
-// ALL: [case] offset_batch: equal, offloaded (4)
-// ALL: [case] strided_batch: equal, offloaded (4)
-// ALL: [case] k1_outer_batch: equal, offloaded (4)
+// ALL: [case] ca_extra_two: equal, NOT OFFLOADED (0)
+// ALL: [case] cb_extra_two: equal, NOT OFFLOADED (0)
+// ALL: [case] mixed_triple_ca: equal, NOT OFFLOADED (0)
+// ALL: [case] ca_plus_cb: equal, NOT OFFLOADED (0)
+// ALL: [case] permuted: equal, NOT OFFLOADED (0)
+// ALL: [case] offset_batch: equal, NOT OFFLOADED (0)
+// ALL: [case] strided_batch: equal, NOT OFFLOADED (0)
+// ALL: [case] k1_outer_batch: equal, NOT OFFLOADED (0)
 // ALL: [case] k1_triple_outer: equal, offloaded (4)
-// ALL: [case] rank1_mixed: equal, offloaded (4)
-// ALL: [case] rectangular: equal, offloaded (6)
-// ALL: [case] skewed_a: equal, offloaded (4)
-// ALL: [case] merged_a: equal, offloaded (4)
-// ALL: [case] c_only: equal, offloaded (4)
-// ALL: [case] ca_assign: equal, offloaded (4)
-// ALL: [case] inner_partition: equal, offloaded (4)
-// ALL: [case] ab_extra: equal, offloaded (4)
+// ALL: [case] rank1_mixed: equal, NOT OFFLOADED (0)
+// ALL: [case] rectangular: equal, NOT OFFLOADED (0)
+// ALL: [case] skewed_a: equal, offloaded (6)
+// ALL: [case] merged_a: equal, NOT OFFLOADED (0)
+// ALL: [case] c_only: equal, NOT OFFLOADED (0)
+// ALL: [case] ca_assign: equal, NOT OFFLOADED (0)
+// ALL: [case] inner_partition: equal, NOT OFFLOADED (0)
+// ALL: [case] ab_extra: equal, NOT OFFLOADED (0)
 // ALL: [case] assign_overwrite: equal, NOT OFFLOADED (0)
 // ALL: [case] cross_alias: equal, NOT OFFLOADED (0)
-// ALL: [case] overlap_c: equal, offloaded (4)
+// ALL: [case] overlap_c: equal, offloaded (6)
 // ALL: [case] coupled_k: equal, offloaded (4)
 // ALL: [case] c_as_factor: equal, NOT OFFLOADED (0)
-// ALL: [case] flat_collision: equal, offloaded (4)
-// ALL: [case] a_only: equal, offloaded (4)
-// ALL: [case] merged_c: equal, offloaded (4)
-// ALL: [case] partial_with_triple: equal, offloaded (8)
+// ALL: [case] flat_collision: equal, NOT OFFLOADED (0)
+// ALL: [case] a_only: equal, NOT OFFLOADED (0)
+// ALL: [case] merged_c: equal, NOT OFFLOADED (0)
+// ALL: [case] partial_with_triple: equal, NOT OFFLOADED (0)
 // ALL: [case] overlap_c_assign: equal, NOT OFFLOADED (0)
 // ALL: [case] flat_collision_assign: equal, NOT OFFLOADED (0)
 // ALL: [case] merged_c_assign: equal, NOT OFFLOADED (0)
 // ALL: PASS: 0 differ
 //
 // Every offloaded call also against the function as written, on the CPU:
-// RUN: %systolic-cc --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_dimension_partition.json --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.v 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
-// VERIFY-COUNT-27: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
+// VERIFY-COUNT-6: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY-NOT: MISMATCH
 
 #include <stdio.h>

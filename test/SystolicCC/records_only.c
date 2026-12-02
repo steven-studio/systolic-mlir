@@ -1,14 +1,20 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
-// systolic-cc --records-only: the backend alone. No recognizer of this project is run:
-// the lowering is --systolic-lower-from-records in place of --affine-matmul-to-systolic,
-// and a loop nest is offloaded only from its verified record (Inputs/records_only.json: what
-// the recognizer outside this project says of this file's functions as the front end
-// translates them: written by gemm-opt-mlir's generalized-gemm-nest-report, whose records
-// `gemm-opt` writes as well; every pair of roots authorized, 64-bit index). The program
-// behaves as the same file compiled by clang alone. Software runtime model (NOT the FPGA).
+// systolic-cc from records made beforehand (--nest-records). This project runs no
+// recognizer, for it has none: the one lowering there is, --systolic-lower-from-records,
+// offloads a loop nest only from its verified record (Inputs/records_only.json: what the
+// recognizer outside this project says of this file's functions as the front end translates
+// them: as `gemm-opt` writes it, Inputs/README.md; every pair of roots authorized, 64-bit
+// index) and only where gemm-opt's
+// systolic target hands the nest off, which the driver asks of those records
+// (15-handoff.txt). The program behaves as the same file compiled by clang alone. Software
+// runtime model (NOT the FPGA).
 //
+// --records-only is given here, as it was when this was one of two pipelines: it is accepted,
+// says so with --explain, and changes nothing (pipeline.c is the same driver without it, and
+// with gemm-opt making the records).
 // RUN: %systolic-cc --fp-reassociation --verify --explain --records-only --nest-records %S/Inputs/records_only.json %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// PLAN: note: --records-only is accepted and changes nothing: lowering from records is the one pipeline there is
 // PLAN: note: 'matmul' is offloaded: 10 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet
 // PLAN: note: 'product' is offloaded: {{[0-9]+}} systolic tile invocation(s)
 // PLAN: note: 'may_alias' stays on the host
@@ -21,27 +27,23 @@
 // RUN: %t.cpu > %t.cpu.out
 // RUN: grep -v '^\[systolic-cc\]' %t.out | diff %t.cpu.out -
 //
-// The one lowering there is reads records and runs no recognizer; why a nest stays is the
-// lowering's own reason (here the alias gate: the arguments are not restrict).
-// RUN: grep -c "systolic-lower-from-records=" %t.systolic/commands.txt | FileCheck %s --check-prefix=TWICE
+// The one lowering there is reads records and the hand-off, and runs no recognizer: once on
+// the whole program, once on the offloaded functions. The records are the file given, so
+// gemm-opt runs once, for the hand-off. Why a nest stays is the lowering's own reason (here
+// the alias gate: the arguments are not restrict, and the hand-off accepts the nest all the
+// same, since that gate is the lowering's).
+// RUN: grep -c "systolic-lower-from-records=.*nest-records=.*handoff=" %t.systolic/commands.txt | FileCheck %s --check-prefix=TWICE
 // TWICE: 2
-// RUN: not grep "affine-matmul-to-systolic" %t.systolic/commands.txt
+// RUN: grep -c "gemm-opt" %t.systolic/commands.txt | FileCheck %s --check-prefix=ONCE
+// ONCE: 1
+// RUN: grep -c "gemm-opt.* --target=systolic --records=.*records_only.json" %t.systolic/commands.txt | FileCheck %s --check-prefix=ONCE
+// RUN: FileCheck %s --check-prefix=HANDOFF --input-file=%t.systolic/15-handoff.txt
+// HANDOFF: nest 0 of matmul__systolic_kernel: target systolic: accepted
+// HANDOFF: nest 0 of may_alias__systolic_kernel: target systolic: accepted
+// HANDOFF: // 3 accepted, 0 refused
 // RUN: FileCheck %s --check-prefix=REMARKS --input-file=%t.systolic/20-remarks.txt
 // REMARKS: remark: GEMM 16x16x16 of nest 0 of matmul__systolic_kernel lowered from its record as 10 exact region(s) (formulas:
 // REMARKS: remark: GEMM not lowered from its record: nest 0 of may_alias__systolic_kernel: A may overlap C
-//
-// Without the option nothing changes: the legacy frontend's pass, as before.
-// RUN: %systolic-cc --fp-reassociation --explain --no-generalized-gemm %s -o %t.legacy 2>&1 | FileCheck %s --check-prefix=LEGACY
-// LEGACY: note: 'matmul' is offloaded: 10 systolic tile invocation(s)
-// RUN: grep -c "affine-matmul-to-systolic=" %t.legacy.systolic/commands.txt | FileCheck %s --check-prefix=TWICE
-// RUN: not grep "systolic-lower-from-records" %t.legacy.systolic/commands.txt
-//
-// Records are the mode's input. With none given and no tool to make them, the compile
-// fails; and the mode cannot be combined with the option that reads no records.
-// RUN: env PATH=/usr/bin:/bin SYSTOLIC_NEST_REPORT=%t.none not %systolic-cc --fp-reassociation --records-only %s -o %t.bad 2>&1 | FileCheck %s --check-prefix=NORECORDS
-// NORECORDS: --records-only lowers from records alone, and there are none
-// RUN: not %systolic-cc --records-only --no-generalized-gemm %s -o %t.bad 2>&1 | FileCheck %s --check-prefix=BAD
-// BAD: --records-only lowers from records alone, and --no-generalized-gemm reads none
 
 #include <stdio.h>
 

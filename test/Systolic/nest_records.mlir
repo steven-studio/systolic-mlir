@@ -1,42 +1,30 @@
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records.json" | FileCheck %s --check-prefix=TILES
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records.json" --lower-systolic-matmul-tile-to-fpga=async=true | FileCheck %s --check-prefix=ASYNC
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="nest-records=%S/Inputs/nest_records.json" --lower-systolic-matmul-tile-to-fpga | FileCheck %s --check-prefix=SYNC
-// RUN: systolic-opt %s --systolic-declare-fpga-fleet --affine-matmul-to-systolic="report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=OFF
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records.json" | FileCheck %s --check-prefix=TILES
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records.json" --lower-systolic-matmul-tile-to-fpga=async=true | FileCheck %s --check-prefix=ASYNC
+// RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%S/Inputs/nest_records.json" --lower-systolic-matmul-tile-to-fpga | FileCheck %s --check-prefix=SYNC
 //
-// Stage 2 of docs/GENERALIZED_GEMM_SCOPE.md: the dense lowering, gated by the research
-// recognizer's records of loop nests (Systolic/NestRecordGate.h). Inputs/nest_records.json
-// is what generalized-gemm-nest-report says of this file, every pair of roots authorized,
-// at a 64-bit index; research/generalized-gemm/test/fuzz/nest_gate_records.py writes it
-// and checks that it still does. Each nest is recognized and lowered by itself, where it
-// stands: two nests on one output stay two GEMMs, in order, and so do a nest and the
-// nest that reads what it wrote; the loop that zeroes the output of @initialized stays
-// before both, and its two GEMMs are nests 1 and 2 of their function, as their records say.
-// A record never replaces a check of the lowering: @strict has a record that agrees, and
-// the floating-point policy still refuses it.
+// Affine GEMM nests lowered from their records (Systolic/RecordDrivenLowering.h), each by
+// itself and where it stands. Inputs/nest_records.json is a file of records of this file's
+// nests, every pair of roots authorized, at a 64-bit index, as the recognizer wrote it. Two
+// nests on one output stay two GEMMs, in order, and so do a nest and the nest that reads what
+// it wrote; the loop that zeroes the output of @initialized has a record that says it is no
+// GEMM and stays before both, and its two GEMMs are nests 1 and 2 of their function, as their
+// records say. A record never replaces a check of the lowering: @strict has a verified
+// record, and the floating-point policy still refuses it.
 // nest_records_refusals.mlir has the records that do not let a lowering go ahead.
 //
-// REMARK: remark: nest record agrees: nest 0 of single (binding {{[0-9a-f]+}}, index width 64): VERIFIED for runs that complete; 16x8x12, the loops of I, J and K, the roots and views of A, B and C, the element type, the update and its flags agree; separations assumed: (0, 2), (1, 2), which the lowering's alias gate checks itself
+// REMARK: remark: GEMM 16x8x12 of nest 0 of single lowered from its record as 5 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic) on 4 accelerator(s)
 // REMARK-NEXT: affine.for
-// REMARK: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
-// REMARK: remark: nest record agrees: nest 0 of strict
-// REMARK: remark: affine GEMM not lowered to systolic.matmul_tile: floating-point reassociation is not permitted
-// REMARK: remark: nest record agrees: nest 0 of shared
-// REMARK: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
-// REMARK: remark: nest record agrees: nest 1 of shared ({{.*}}separations assumed: (0, 2), (2, 3), which
-// REMARK: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
-// REMARK: remark: nest record agrees: nest 0 of stored
-// REMARK: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
-// REMARK: remark: nest record agrees: nest 1 of stored ({{.*}}separations assumed: (0, 3), (1, 3), which
-// REMARK: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
-// REMARK: remark: nest record agrees: nest 0 of reads
-// REMARK: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
-// REMARK: remark: nest record agrees: nest 1 of reads ({{.*}}): VERIFIED for runs that complete; 16x8x8, {{.*}}separations assumed: (2, 4), (3, 4), which
-// REMARK: remark: affine GEMM 16x8x8 lowered as 5 exact region(s)
-// REMARK: remark: nest record agrees: nest 1 of initialized
-// REMARK: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
-// REMARK: remark: nest record agrees: nest 2 of initialized
-// REMARK: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
+// REMARK: remark: GEMM not lowered from its record: nest 0 of strict: floating-point reassociation is not permitted
+// REMARK: remark: GEMM 16x8x12 of nest 0 of shared lowered from its record as 5 exact region(s)
+// REMARK: remark: GEMM 16x8x12 of nest 1 of shared lowered from its record as 5 exact region(s)
+// REMARK: remark: GEMM 16x8x12 of nest 0 of stored lowered from its record as 5 exact region(s)
+// REMARK: remark: GEMM 16x8x12 of nest 1 of stored lowered from its record as 5 exact region(s)
+// REMARK: remark: GEMM 16x8x12 of nest 0 of reads lowered from its record as 5 exact region(s)
+// REMARK: remark: GEMM 16x8x8 of nest 1 of reads lowered from its record as 5 exact region(s)
+// REMARK: remark: GEMM not lowered from its record: nest 0 of initialized: the record's status is NO_GEMM
+// REMARK: remark: GEMM 16x8x12 of nest 1 of initialized lowered from its record as 5 exact region(s)
+// REMARK: remark: GEMM 16x8x12 of nest 2 of initialized lowered from its record as 5 exact region(s)
 // REMARK-NOT: remark:
 //
 // Each GEMM where its nest stood; the statements between two nests stay between them.
@@ -141,13 +129,6 @@
 // SYNC-LABEL: func.func @initialized
 // SYNC: affine.store %{{.*}}, %arg2[%{{.*}}, %{{.*}}]
 // SYNC-COUNT-10: llvm.call @fpga_matmul_tiled_auto_scheduled
-//
-// Without the option nothing reads a record, and the same nests are lowered as before.
-// OFF-NOT: nest record
-// OFF: remark: affine GEMM 16x8x12 lowered as 5 exact region(s)
-// OFF: remark: affine GEMM not lowered to systolic.matmul_tile: floating-point reassociation is not permitted
-// OFF-COUNT-8: remark: affine GEMM {{16x8x12|16x8x8}} lowered as 5 exact region(s)
-// OFF-NOT: nest record
 // One product over a constant box, in binary32 with reassoc on the accumulation.
 func.func @single(%a: memref<16x12xf32>, %b: memref<12x8xf32>, %c: memref<16x8xf32> {llvm.noalias}) {
   affine.for %i = 0 to 16 {

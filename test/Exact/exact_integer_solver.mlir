@@ -15,5 +15,5 @@
 // RUN:   | FileCheck %s --check-prefix=SOLVER
 // SOLVER: sources: the checker reads no search code, and no floating point
 // SOLVER: test binary: the integer search is linked, and no LLVM solver code
-// SOLVER: production: integer search not linked, LLVM Simplex still in use
+// SOLVER: production: integer search not linked, and no LLVM Simplex: production decides nothing
 // SOLVER: provenance: an integer query ran the search, the tableau and the checker

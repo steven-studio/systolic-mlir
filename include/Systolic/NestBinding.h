@@ -1,11 +1,10 @@
 //===- NestBinding.h - Which loop nest a record is about --------*- C++ -*-===//
 //
-// Stage 2 of docs/GENERALIZED_GEMM_SCOPE.md. A record of the research recognizer
-// (research/generalized-gemm, generalized-gemm-nest-report) is about one outermost loop of
-// one function, as that loop stood in the input the record was computed from. The binding
-// is how a reader of the record tells that the loop in front of it is that loop. The
-// research tool and the production pass compute it with this one function, so the two
-// agree on a loop only when the loop is the same.
+// A record is about one outermost loop of one function, as that loop stood in the input
+// the record was computed from. It is written outside this project, by gemm-opt of
+// gemm-opt-mlir. The binding is how a reader of the record tells that the loop in front of
+// it is that loop. gemm-opt and the lowering here compute it by the one rule below (the
+// scheme), so the two agree on a loop only when the loop is the same.
 //
 // The canonical text holds, in order:
 //   - the scheme, the function's name, and the loop's ordinal among the function's

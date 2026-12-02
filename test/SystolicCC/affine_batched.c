@@ -1,4 +1,4 @@
-// REQUIRES: cfront-clang
+// REQUIRES: cfront-clang, gemm-opt
 //
 // Batched GEMMs end to end (ISSUE-006, docs/AFFINE_GEMM_MAPPING.md section 2):
 // the batch loop(s) are re-emitted around the systolic tiles, one GEMM per
@@ -19,7 +19,7 @@
 // NO REAL HARDWARE HERE: the software runtime model computes every tile;
 // SOFT_RUNTIME_MOCK_HARDWARE=1 makes it claim to be the FPGA.
 //
-// RUN: %systolic-cc --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_batched.json --fp-reassociation --explain %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
 // PLAN-DAG: note: 'bat' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 2 invocation(s) per call (the loops around them repeat them)
 // PLAN-DAG: note: 'bat_mid' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 3 invocation(s) per call (the loops around them repeat them)
 // PLAN-DAG: note: 'bat_step' is offloaded: 1 systolic tile invocation(s) on the 1x8x8 + 3x4x4 fleet; 3 invocation(s) per call (the loops around them repeat them)
@@ -47,14 +47,42 @@
 // ALL: PASS: 0 differ
 //
 // Every offloaded call also against the function as written, on the CPU:
-// RUN: %systolic-cc --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_batched.json --fp-reassociation --verify %s -o %t.v > /dev/null 2>&1
 // RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.v 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
 // VERIFY-COUNT-9: verified: {{[0-9]+}} elements equal the CPU reference (bitwise)
 // VERIFY-NOT: MISMATCH
 //
-// Without the reassociation permission (the default) nothing is offloaded:
-// RUN: %systolic-cc --explain %s -o %t.strict 2>&1 | FileCheck %s --check-prefix=STRICT
-// STRICT: wrote {{.*}} (0 function(s) offloaded
+// The same with the asynchronous submission (the software model implements it too), and what
+// it keeps: the read-modify-write of C serial across batches. In each batch loop body the
+// GEMM is begun, its tiles submitted, and waited for (the results accumulated into C) before
+// the loop's next iteration begins the next batch.
+// RUN: %systolic-cc --nest-records %S/Inputs/affine_batched.json --fp-reassociation --submission async --verify %s -o %t.va > /dev/null 2>&1
+// RUN: env SOFT_RUNTIME_MOCK_HARDWARE=1 %t.va 2>&1 >/dev/null | FileCheck %s --check-prefix=VERIFY
+// RUN: FileCheck %s --check-prefix=ASYNC --input-file=%t.va.systolic/50-fpga.mlir
+// ASYNC-LABEL: func.func @bat_two__systolic_kernel(
+// ASYNC:       affine.for %{{.*}} = 0 to 2 {
+// ASYNC-NEXT:  affine.for %{{.*}} = 0 to 3 {
+// ASYNC-NOT:   llvm.call @fpga_
+// ASYNC:       %[[G:[0-9]+]] = llvm.call @fpga_gemm_begin(
+// ASYNC-COUNT-1: llvm.call @fpga_tile_submit(%[[G]],
+// ASYNC-NOT:   llvm.call @fpga_
+// ASYNC:       llvm.call @fpga_gemm_wait(%[[G]])
+// ASYNC-NOT:   llvm.call @fpga_
+// ASYNC:       bufferization.materialize_in_destination
+// ASYNC-NEXT:  {{^      }$}}
+// ASYNC-NEXT:  {{^    }$}}
+// ASYNC-NEXT:  return
+// ASYNC-LABEL: func.func @bat_tiles__systolic_kernel(
+// ASYNC:       affine.for %{{.*}} = 0 to 2 {
+// ASYNC-NOT:   llvm.call @fpga_
+// ASYNC:       %[[H:[0-9]+]] = llvm.call @fpga_gemm_begin(
+// ASYNC-COUNT-10: llvm.call @fpga_tile_submit(%[[H]],
+// ASYNC-NOT:   llvm.call @fpga_
+// ASYNC:       llvm.call @fpga_gemm_wait(%[[H]])
+// ASYNC-NOT:   llvm.call @fpga_
+// ASYNC:       bufferization.materialize_in_destination
+// ASYNC-NEXT:  {{^    }$}}
+// ASYNC-NEXT:  return
 
 #include <stdio.h>
 #include <string.h>

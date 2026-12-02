@@ -6,7 +6,6 @@ llvm_update_compile_flags(systolic-opt)
 target_link_libraries(systolic-opt PRIVATE
   MLIRSystolic
   MLIRSystolicTransforms
-  MLIRSystolicLegacyFrontend
 
   # 标准 mlir-opt 需要的东西:让 systolic-opt 也能吃/印一般的 MLIR
   # (func, linalg, arith, tensor ...)
