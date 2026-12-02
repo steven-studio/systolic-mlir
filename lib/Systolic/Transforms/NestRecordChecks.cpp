@@ -110,6 +110,13 @@ bool isSplitAxisRefusal(StringRef text) {
   return rest.drop_front(digits.size()) == " levels, and a box has one";
 }
 
+int unitAxisOfRefusal(StringRef text) {
+  for (int a = 0; a < 3; ++a)
+    if (text == (StringRef("axis ") + StringRef(&"IJK"[a], 1) + " has 0 levels, and a box has one").str())
+      return a;
+  return -1;
+}
+
 FailureOr<NestRecordFile> NestRecordFile::load(StringRef path, std::string &error) {
   llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buffer = llvm::MemoryBuffer::getFile(path, /*IsText=*/true);
   if (!buffer) {
@@ -396,23 +403,78 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
     if (!viewsUnmapped)
       outputMayCollide = outputGathered = pointwise = false;
   }
-  // A batched GEMM: not mapped only for its batch coordinate. One level each for I, J and K
-  // and at least one for P; the views keep their closed forms, so this is no viewsUnmapped.
-  bool batched = false;
-  if (unmappedViews && !viewsUnmapped && *status == "VERIFIED_NOT_MAPPED" && !refusals->empty()) {
-    batched = true;
-    for (const json::Value &value : *refusals) {
-      std::optional<StringRef> text = value.getAsString();
-      batched = batched && text && isBatchRefusal(*text);
-    }
+  // The record's axes I, J and K as a refusal may leave them: one level each, but for an axis
+  // a refusal says has none (`saidUnit`), which then has none; at least one axis has a level.
+  // With `wantBatch`, at least one level of P; without, none.
+  auto axesShape = [&](const std::array<bool, 3> &saidUnit, bool wantBatch) {
     const json::Object *g = record->getObject("gemm");
     const json::Object *ax = g ? g->getObject("axes") : nullptr;
     const json::Array *p = ax ? ax->getArray("P") : nullptr;
-    batched = batched && p && !p->empty();
-    for (const char *name : {"I", "J", "K"}) {
-      const json::Array *list = ax ? ax->getArray(name) : nullptr;
-      batched = batched && list && list->size() == 1;
+    bool shape = p && p->empty() == !wantBatch;
+    unsigned unit = 0;
+    for (unsigned a = 0; a < 3; ++a) {
+      const json::Array *list = ax ? ax->getArray(StringRef(&"IJK"[a], 1)) : nullptr;
+      shape = shape && list && list->size() == (saidUnit[a] ? 0u : 1u);
+      unit += saidUnit[a];
     }
+    return shape && unit < 3;
+  };
+  // A batched GEMM: not mapped only for its batch coordinate. One level each for I, J and K
+  // and at least one for P; the views keep their closed forms, so this is no viewsUnmapped.
+  // An axis of I, J and K may have no level as well (`unitAxes`, below): a refusal then says so.
+  // And the record may not prove that two logical outputs are two cells of C ("two logical
+  // outputs may share a cell of C": `outputsMayRepeat`): the outputs of two batch iterations
+  // may be one cell, as C[i + k][j] is at several k. Nothing of C's cells is then taken on the
+  // record's word: the lowering checks that C's view is one to one within each batch iteration,
+  // and that every cell's contributions keep their order where a batch loop is moved.
+  bool batched = false, unitAxes = false, outputsMayRepeat = false;
+  // A record that says it is batched, or that a coordinate has no level, and something else:
+  // the first refusal that is neither, which is then why the record is not read (below).
+  std::optional<StringRef> beyondBatchAndUnit;
+  bool saysBatchOrUnit = false;
+  if (unmappedViews && !viewsUnmapped && *status == "VERIFIED_NOT_MAPPED" && !refusals->empty()) {
+    batched = true;
+    std::array<bool, 3> saidUnit{false, false, false};
+    std::optional<StringRef> mayShare;
+    for (const json::Value &value : *refusals) {
+      std::optional<StringRef> text = value.getAsString();
+      const int unit = text ? unitAxisOfRefusal(*text) : -1;
+      const bool batchRefusal = text && isBatchRefusal(*text);
+      saysBatchOrUnit = saysBatchOrUnit || unit >= 0 || batchRefusal;
+      if (unit >= 0) {
+        saidUnit[unit] = true;
+      } else if (text && text->starts_with("two logical outputs may share a cell of C")) {
+        mayShare = text;
+      } else {
+        batched = batched && batchRefusal;
+        if (!batchRefusal && text && !beyondBatchAndUnit)
+          beyondBatchAndUnit = text;
+      }
+    }
+    batched = batched && axesShape(saidUnit, /*wantBatch=*/true);
+    unitAxes = batched && (saidUnit[0] || saidUnit[1] || saidUnit[2]);
+    outputsMayRepeat = batched && mayShare;
+    // Without a batch, outputs that may share a cell are a reason this reading does not take.
+    if (!batched && mayShare && !beyondBatchAndUnit)
+      beyondBatchAndUnit = mayShare;
+  }
+  // A GEMM one of whose coordinates has one value and no loop: C[i][j] += A[i][0] * B[0][j]
+  // (K), a product of one row (I) or of one column (J). The family leaves that axis empty, and
+  // the record is not mapped only because "axis X has 0 levels, and a box has one". Its fold,
+  // coordinates and views are verified as for a box. The lowering reads the nest's loops, which
+  // are the record's levels, and takes the coordinate that has none as one value.
+  if (unmappedViews && !viewsUnmapped && !batched && *status == "VERIFIED_NOT_MAPPED" && !refusals->empty()) {
+    bool only = true;
+    std::array<bool, 3> saidUnit{false, false, false};
+    for (const json::Value &value : *refusals) {
+      std::optional<StringRef> text = value.getAsString();
+      const int unit = text ? unitAxisOfRefusal(*text) : -1;
+      if (unit >= 0)
+        saidUnit[unit] = true;
+      else
+        only = false;
+    }
+    unitAxes = only && axesShape(saidUnit, /*wantBatch=*/false);
   }
   // Whether a level of the record has a stride above 1 (the stride the verified coordinate
   // order gives it): what a guard on the domain may stand for, unread.
@@ -434,8 +496,9 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   // steps by the tile, and each tile's window, min(ii + 4, 10), moves with it), or a digit
   // that steps by more than one. Its text is not read; the lowering reads each loop's step
   // and each window from the nest (`stepped`).
-  bool splitAxes = false, outputsMayRepeat = false, splitGuard = false;
-  if (unmappedViews && !viewsUnmapped && !batched && *status == "VERIFIED_NOT_MAPPED" && !refusals->empty()) {
+  bool splitAxes = false, splitGuard = false;
+  if (unmappedViews && !viewsUnmapped && !batched && !unitAxes && *status == "VERIFIED_NOT_MAPPED" &&
+      !refusals->empty()) {
     bool only = true, any = false;
     for (const json::Value &value : *refusals) {
       std::optional<StringRef> text = value.getAsString();
@@ -459,7 +522,7 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   }
   // A loop that steps by more than one: a guard on the domain, and a stride in a level.
   bool stepped = false;
-  if (unmappedViews && !viewsUnmapped && !batched && !splitAxes && *status == "VERIFIED_NOT_MAPPED" &&
+  if (unmappedViews && !viewsUnmapped && !batched && !unitAxes && !splitAxes && *status == "VERIFIED_NOT_MAPPED" &&
       !refusals->empty()) {
     bool only = true, guardRefusal = false, batchRefusal = false;
     for (const json::Value &value : *refusals) {
@@ -488,16 +551,20 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   // windows from the nest.
   if (splitAxes && splitGuard)
     stepped = true;
-  if (*status != "VERIFIED" && !viewsUnmapped && !batched && !splitAxes && !stepped) {
+  if (*status != "VERIFIED" && !viewsUnmapped && !batched && !unitAxes && !splitAxes && !stepped) {
+    // The record's first refusal; of a record that is batched or has a coordinate without a
+    // level and says more, the first refusal that is neither, since those two alone are read.
     std::string first;
-    if (!refusals->empty())
+    if (saysBatchOrUnit && beyondBatchAndUnit)
+      first = ": " + beyondBatchAndUnit->str();
+    else if (!refusals->empty())
       if (std::optional<StringRef> text = (*refusals)[0].getAsString())
         first = ": " + text->str();
     return refuse("the record's status is " + *status + first);
   }
   if (!*orderedFold)
     return refuse("the record does not verify the ordered fold");
-  if (!refusals->empty() && !viewsUnmapped && !batched && !splitAxes && !stepped)
+  if (!refusals->empty() && !viewsUnmapped && !batched && !unitAxes && !splitAxes && !stepped)
     return refuse("the record has refusals");
   if (!scope->empty())
     return refuse("the record's claims hold for a range of arguments only, and the lowering is for every value");
@@ -536,7 +603,7 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
     return refuse("");
   if (*otherWrites != 0)
     return refuse("the record says the nest writes memory outside the multiply-accumulate");
-  if ((!*box && !(pointwise && viewsUnmapped) && !batched && !splitAxes && !stepped) ||
+  if ((!*box && !(pointwise && viewsUnmapped) && !batched && !unitAxes && !splitAxes && !stepped) ||
       (*guard != "true" && !stepped))
     return refuse("the record's domain is no box");
 
@@ -554,6 +621,7 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   out.outputGathered = outputGathered;
   out.pointwise = pointwise && viewsUnmapped;
   out.batched = batched;
+  out.unitAxes = unitAxes;
   out.splitAxes = splitAxes;
   out.outputsMayRepeat = outputsMayRepeat;
   out.stepped = stepped;

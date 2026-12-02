@@ -4,7 +4,12 @@
 // coordinates and the views are verified at the symbolic tier as for a box. The lowering
 // keeps the batch loops, the nest's outermost, as they are, and lowers inside them the GEMM
 // of one of their iterations: each operand a view of its memref at the batch loops'
-// counters. The functions are systolic-cfront's translations of test/SystolicCC/
+// counters. A batch loop among the GEMM's loops (@bat_mid, inside the loop of I) is emitted
+// outermost as well, which moves it out of the loops around it: taken when the nest's C reads
+// its counter in a dimension of its own, so that no two of its iterations write one cell and
+// every cell's sum keeps its order; where two of its iterations may write one cell, only when
+// the order is kept at every iteration of the nest (lower_from_records_unit.mlir,
+// @rank1_shared and @batch_in_k). The functions are systolic-cfront's translations of test/SystolicCC/
 // affine_batched.c; Inputs/lower_from_records_batched.json is what gemm-opt-mlir's
 // `gemm-opt` says of this file (every pair of roots authorized, 64-bit index).
 //
@@ -14,8 +19,8 @@
 // REMARK: remark: GEMM 4x4x4 of nest 0 of bat_inner lowered from its record as 1 exact region(s) {{.*}}, batched: 2 batch iteration(s) of 1 batch loop(s)
 // REMARK: remark: GEMM 4x4x4 of nest 0 of bat_down lowered from its record as 1 exact region(s) {{.*}}, batched: 4 batch iteration(s) of 1 batch loop(s)
 // REMARK: remark: GEMM 8x8x8 of nest 0 of bat_tr_neg lowered from its record as {{[0-9]+}} exact region(s) {{.*}}, batched: 2 batch iteration(s) of 1 batch loop(s)
-// A batch loop that is not outermost is not moved: the nest is left as it is.
-// REMARK: remark: GEMM not lowered from its record: nest 0 of bat_mid: level 0 of the record is not batch loop 0 of the nest: the batch levels must be the outermost, ascending, with the loops' bounds
+// A batch loop inside the loop of I, which C[b][i][j] reads in its dimension 0 alone: moved out.
+// REMARK: remark: GEMM 8x8x8 of nest 0 of bat_mid lowered from its record as 1 exact region(s) (formulas: the record's views of A, B and C are the nest's own index arithmetic; 1 batch loop(s) from among the GEMM's loops now around it, each read by C in a dimension of its own){{.*}}, batched: 3 batch iteration(s) of 1 batch loop(s)
 //
 // The batch loop is there again, around the tiles; the operands are subviews at its counter.
 // RUN: FileCheck %s --check-prefix=IR --input-file=%t.mlir
@@ -28,13 +33,17 @@
 // IR-NEXT:    affine.for %{{.*}} = 0 to 3 {
 // IR:           systolic.matmul_tile
 // IR-LABEL: func.func @bat_mid(
-// IR-NOT:   systolic.matmul_tile
+// IR:       affine.for %{{.*}} = 0 to 3 {
+// IR-NEXT:    %{{.*}} = affine.apply
+// IR-NEXT:    memref.subview %{{.*}}[%{{.*}}, 0, 0] [1, 8, 8] [1, 1, 1]
+// IR:         systolic.matmul_tile {{.*}} m = 8 n = 8 k = 8
+// IR-NOT:     affine.for
 //
 // Without the batch refusals being the only ones the record is refused as before: here the
-// same records with one more refusal in the first nest's.
+// same records with one more refusal in the first nest's, which is the one the gate names.
 // RUN: sed "s/\"the family has a batch coordinate (axis P), and batches are not mapped\"/\"the family has a batch coordinate (axis P), and batches are not mapped\",\"another reason\"/" %S/Inputs/lower_from_records_batched.json > %t.more.json
 // RUN: systolic-opt %s --systolic-declare-fpga-fleet --systolic-lower-from-records="nest-records=%t.more.json report=true" -o /dev/null 2>&1 | FileCheck %s --check-prefix=MORE
-// MORE: remark: GEMM not lowered from its record: nest 0 of bat: the record's status is VERIFIED_NOT_MAPPED: the family has a batch coordinate (axis P), and batches are not mapped
+// MORE: remark: GEMM not lowered from its record: nest 0 of bat: the record's status is VERIFIED_NOT_MAPPED: another reason
 // MORE-NOT: lowered from its record as
 
 // @bat: C[b][i][j] += A[b][i][k] * B[b][k][j]: one batch loop, outermost
@@ -134,7 +143,8 @@ func.func @bat_tr_neg(%A: memref<2x8x8xf32> {llvm.noalias}, %B: memref<2x8x8xf32
   func.return
 }
 
-// @bat_mid: the batch loop inside the loop of I: no batch loop is outermost
+// @bat_mid: the batch loop inside the loop of I: no batch loop is outermost. C reads b in its
+// dimension 0, alone.
 func.func @bat_mid(%A: memref<3x8x8xf32> {llvm.noalias}, %B: memref<3x8x8xf32> {llvm.noalias}, %C: memref<3x8x8xf32> {llvm.noalias}) {
   affine.for %i = 0 to 8 {
     affine.for %b = 0 to 3 {

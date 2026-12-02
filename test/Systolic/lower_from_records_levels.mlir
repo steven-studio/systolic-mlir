@@ -4,7 +4,9 @@
 // are verified at the symbolic tier. What each further level is is read from the nest: a loop
 // whose counter no operation reads repeats the GEMM and is kept around the tiles; two loops
 // of one axis that every index reads as (extent of the second) * first + second are the two
-// digits of one coordinate. The functions are systolic-cfront's translations of
+// digits of one coordinate. A coordinate all of whose loops repeat the GEMM, none read by an
+// index, has one value: a loop that is not there, as for a record whose axis has no level
+// (lower_from_records_unit.mlir). The functions are systolic-cfront's translations of
 // test/SystolicCC/depth.c; Inputs/lower_from_records_levels.json is what gemm-opt-mlir's
 // `gemm-opt` says of this file (every pair of roots authorized, 64-bit index, four candidates
 // a group).
@@ -15,9 +17,11 @@
 // REMARK: remark: GEMM 8x8x8 of nest 0 of d4_outer lowered from its record as 1 exact region(s) (formulas: {{.*}}; 1 loop(s) that repeat the GEMM kept around the tiles){{.*}}, repeated by 1 loop(s); the enclosing loops run it 2 time(s)
 // REMARK: remark: GEMM 8x8x8 of nest 0 of d4_mid lowered from its record as 1 exact region(s) {{.*}}, repeated by 1 loop(s); the enclosing loops run it 3 time(s)
 // A loop that repeats the GEMM inside a loop of K is not moved: each cell's sum would come in
-// another order. And a coordinate must have a loop that an index reads.
+// another order.
 // REMARK: remark: GEMM not lowered from its record: nest 0 of d4_illegal: a loop that repeats the GEMM is inside a loop of K, and moving it out would change the order of each cell's sum
-// REMARK: remark: GEMM not lowered from its record: nest 0 of ng_matvec4: the record's axis J is on no loop whose counter an index reads: the coordinate has no loop
+// A matrix-vector product under two loops that repeat it: the record puts I on one of them and
+// J on the other, no index reads a loop of J, and J has one value.
+// REMARK: remark: GEMM 8x1x8 of nest 0 of ng_matvec4 lowered from its record as {{[0-9]+}} exact region(s) (formulas: {{.*}}; J has one value and no loop; 2 loop(s) that repeat the GEMM kept around the tiles){{.*}}, repeated by 2 loop(s); the enclosing loops run it 4 time(s)
 // Seven loops: two that repeat the GEMM (one outermost, one between the loops of J and I), I
 // over two loops and K over two. The record's level of I is there the coordinate itself,
 // 4 * i0 + i1, in a window that moves with the level of i0 (the record's level_bounds), and the
@@ -37,6 +41,11 @@
 // IR-LABEL: func.func @d4_illegal(
 // IR-NOT:   systolic.matmul_tile
 // IR-LABEL: func.func @ng_matvec4(
+// IR:       affine.for %{{.*}} = 0 to 2 {
+// IR-NEXT:    affine.for %{{.*}} = 0 to 2 {
+// IR-NOT:   affine.for
+// IR:           memref.reinterpret_cast %{{.*}} to offset: [0], sizes: [8, 1], strides: [1, 1] : memref<8xf32>
+// IR:           systolic.matmul_tile {{.*}} n = 1 k = 8
 // IR-LABEL: func.func @d7(
 // IR:       affine.for %{{.*}} = 0 to 2 {
 // IR-NEXT:    affine.for %{{.*}} = 0 to 3 {
@@ -147,7 +156,8 @@ func.func @d4_illegal(%A: memref<8x8xf32> {llvm.noalias}, %B: memref<8x8xf32> {l
   func.return
 }
 
-// @ng_matvec4: y[i] += M[i][j] * x[j] repeated: the record puts J on a loop that repeats, and no index reads a loop of J
+// @ng_matvec4: y[i] += M[i][j] * x[j] repeated: the record puts J on a loop that repeats, and no index reads a loop of J:
+// J has one value
 func.func @ng_matvec4(%M: memref<8x8xf32> {llvm.noalias}, %x: memref<8xf32> {llvm.noalias}, %y: memref<8xf32> {llvm.noalias}) {
   affine.for %r = 0 to 2 {
     affine.for %s = 0 to 2 {

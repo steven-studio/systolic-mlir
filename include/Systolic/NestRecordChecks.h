@@ -149,15 +149,34 @@ struct RecordAtNest {
   // With unmappedViews: the record is VERIFIED_NOT_MAPPED and its every refusal says only that
   // the family has a batch coordinate (axis P) or that a view reads it. Its I, J and K are one
   // level each and Theorem 13 holds at SYMBOLIC with logical tier SYMBOLIC, as for a box; the
-  // lowering then keeps the batch loops and lowers the GEMM of each of their iterations.
+  // lowering then keeps the batch loops and lowers the GEMM of each of their iterations. A
+  // batch loop need not be the nest's outermost: the lowering takes one among the GEMM's loops
+  // when C reads its counter in a dimension of its own (then no two of its iterations write
+  // one cell, and moving it out keeps the order of every cell's sum), or else when the order
+  // of every cell's contributions is what it was with the loop around the GEMM, run upward or
+  // downward, which the lowering evaluates at every iteration of the nest. A refusal may also
+  // say that two logical outputs may share a cell of C (`outputsMayRepeat`): the outputs of two
+  // batch iterations. C's view is then checked one to one within each batch iteration by the
+  // lowering itself.
   bool batched = false;
+  // With unmappedViews: the record is VERIFIED_NOT_MAPPED and a refusal says that an axis of I,
+  // J or K has no level ("axis K has 0 levels, and a box has one": unitAxisOfRefusal); every
+  // other refusal is a batch refusal (then `batched` as well, and its outputs may share a cell
+  // as a batch's may). The family leaves that axis
+  // empty because the coordinate has one value: a reduction of one term
+  // (C[i][j] += A[i][0] * B[0][j]), one row, one column. The other axes have one level each,
+  // and Theorem 13 holds at SYMBOLIC with logical tier SYMBOLIC, as for a box. The lowering
+  // takes the coordinate as one value with no loop; a loop of the nest that the record has no
+  // level for must run exactly once, which the lowering evaluates from its bounds.
+  bool unitAxes = false;
   // With unmappedViews: the record is VERIFIED_NOT_MAPPED and its every refusal says only that
   // an axis of I, J or K has more than one level (isSplitAxisRefusal), or, with such a
   // refusal, that two logical outputs may share a cell of C (`outputsMayRepeat`) or that a
   // level has no constant extent (its bounds move with an outer level). Theorem 13
   // holds at SYMBOLIC with logical tier SYMBOLIC. The lowering then reads from the nest
   // itself what each further level is: the second digit of a coordinate counted over two
-  // loops, or a loop that repeats the GEMM. With a level whose stride is above 1, a refusal may
+  // loops, or a loop that repeats the GEMM (a coordinate all of whose loops repeat it, none
+  // read by an index, has one value). With a level whose stride is above 1, a refusal may
   // say that the domain has a guard as well (then `stepped` too): a tiling, whose tile loop
   // steps by the tile and whose windows (min(ii + 4, 10)) the lowering reads from the nest and
   // takes only when they partition the coordinate's range, or a digit that steps.
@@ -180,6 +199,10 @@ bool isBatchRefusal(StringRef text);
 /// Whether a refusal of a record says only that an axis of I, J or K has two or more levels:
 /// "axis X has N levels, and a box has one".
 bool isSplitAxisRefusal(StringRef text);
+
+/// The axis (0 I, 1 J, 2 K) a refusal says has no level, "axis X has 0 levels, and a box has
+/// one", or -1 when the refusal says anything else.
+int unitAxisOfRefusal(StringRef text);
 
 /// The record of the nest whose outermost loop is `anchor`, and the checks of the record by
 /// itself: `anchor` is an outermost loop of its function as the pass received it, with a
