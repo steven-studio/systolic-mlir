@@ -11,6 +11,7 @@
 #include "Systolic/RecordDrivenLowering.h"
 
 #include "Systolic/DynamicExtentLowering.h"
+#include "Systolic/DynamicGemmJit.h"
 #include "Systolic/FrontendHandoff.h"
 #include "Systolic/MatmulTileLowering.h"
 #include "Systolic/NestRecordLowering.h"
@@ -21,10 +22,12 @@
 #include "mlir/Interfaces/DataLayoutInterfaces.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <array>
 #include <optional>
 #include <string>
+#include <vector>
 
 using namespace mlir;
 using namespace mlir::systolic;
@@ -42,6 +45,10 @@ struct RecordDriven : RecordDrivenOptions {
   int64_t &nextGemmIndex;
   /// The front end's hand-off, or null: with it, a nest it does not accept is left.
   const FrontendHandoff *handoff = nullptr;
+  /// dynamic-strategy=orcjit-hetero: how many GEMMs were lowered to a call of the runtime, and,
+  /// with jit-template-out, the template of each, in order.
+  size_t jitCalls = 0;
+  std::vector<std::string> jitTemplates;
 
   ModuleOp getOperation() const { return theModule; }
 
@@ -283,6 +290,8 @@ struct RecordDriven : RecordDrivenOptions {
             "the loop's (mark the accumulation reassoc, or pass allow-fp-reassociation)";
       return failure();
     }
+    if (dynamicStrategy == kDynamicStrategyOrcJitHetero)
+      return lowerDynamicExtentsAtRunTime(g, fleet, why, hardError);
     std::optional<SystolicTilePlan> plan;
     size_t regions = 0;
     if (failed(planMatmulTiles(anchor, dynamicTile, dynamicTile, dynamicTile, fleet, sharedReadBytesPerCycle,
@@ -298,6 +307,75 @@ struct RecordDriven : RecordDrivenOptions {
                            << dynamicTile << ", " << regions << " exact region(s) each, under a run-time guard of "
                            << conjuncts << " conjunct(s); the nest itself runs over what the tiles leave, and "
                            << "as written where the guard fails";
+    return success();
+  }
+
+  /// EXPERIMENTAL, dynamic-strategy=orcjit-hetero (Systolic/DynamicGemmJit.h): the same GEMM,
+  /// after the same gates, as one call of the runtime under the same run-time test, which
+  /// plans and compiles the GEMM for the run's extents. The plan's options are the pass's; a
+  /// plan of one 1 x 1 x 1 tile here checks them and the fleet now, as the default strategy's
+  /// plan does, rather than at the first run.
+  LogicalResult lowerDynamicExtentsAtRunTime(const DynamicExtentNest &g, const SystolicFleet &fleet,
+                                             std::string &why, bool &hardError) {
+    Operation *anchor = g.tiles.anchor;
+    if (fleet.resources.empty()) {
+      why = "dynamic-strategy=orcjit-hetero plans the GEMM at run time over the module's systolic.device "
+            "fleet, and the module declares none";
+      return failure();
+    }
+    if (failed(checkDynamicGemmJitCallee(theModule, why)))
+      return failure();
+    std::optional<SystolicTilePlan> probe;
+    size_t probeRegions = 0;
+    if (failed(planMatmulTiles(anchor, 1, 1, 1, fleet, sharedReadBytesPerCycle, costModel, operandPath, probe,
+                               probeRegions, why, hardError)))
+      return failure();
+    DynamicGemmJitOptions jit;
+    jit.costModel = costModel;
+    jit.operandPath = operandPath;
+    jit.sharedReadBytesPerCycle = sharedReadBytesPerCycle;
+    FailureOr<std::string> text = buildDynamicGemmJitTemplate(g.tiles, g.where, jit, why);
+    if (failed(text))
+      return failure();
+    Operation *parent = anchor->getParentOp();
+    OpBuilder builder(anchor);
+    const size_t conjuncts = emitDynamicExtentJitCall(builder, anchor->getLoc(), g.tiles, kDynamicGemmJitCallee, *text);
+    ++jitCalls;
+    if (!jitTemplateOut.empty())
+      jitTemplates.push_back(*text);
+    if (report)
+      parent->emitRemark() << "GEMM of " << g.where << " with symbolic extents (" << g.summary
+                           << ") lowered from its record for specialization at run time "
+                           << "(dynamic-strategy=orcjit-hetero): one call of " << kDynamicGemmJitCallee
+                           << " under a run-time guard of " << conjuncts << " conjunct(s), with a template of "
+                           << text->size() << " byte(s); the nest itself runs as written where the guard fails "
+                           << "or the call does not run the GEMM";
+    return success();
+  }
+
+  /// After every nest, where a GEMM was lowered to a call of the runtime: the fleet, which
+  /// every template copied, erased where no tile is left to refer to it
+  /// (eraseFleetCopiedToTemplates); and, with jit-template-out, every template, in the order of
+  /// the GEMMs, one module each.
+  LogicalResult finishJitCalls() {
+    if (jitCalls != 0) {
+      const size_t erased = eraseFleetCopiedToTemplates(theModule);
+      if (report && erased)
+        theModule.emitRemark() << "the module's " << erased << " systolic.device op(s) erased: no "
+                               << "systolic.matmul_tile is left to refer to them, and each template of "
+                               << "dynamic-strategy=orcjit-hetero holds its own copy";
+    }
+    if (jitTemplateOut.empty())
+      return success();
+    std::error_code error;
+    llvm::raw_fd_ostream out(jitTemplateOut, error);
+    if (error) {
+      theModule.emitError() << "systolic-lower-from-records: jit-template-out: " << jitTemplateOut << ": "
+                            << error.message();
+      return failure();
+    }
+    for (size_t t = 0; t < jitTemplates.size(); ++t)
+      out << (t ? "\n// -----\n" : "") << jitTemplates[t];
     return success();
   }
 
@@ -404,5 +482,7 @@ LogicalResult mlir::systolic::runLowerFromRecords(ModuleOp module, StringRef rec
   int64_t nextGemmIndex = nextSystolicGemmIndex(module);
   RecordDriven lowering(module, options, nextGemmIndex);
   lowering.handoff = handoff ? &*handoff : nullptr;
-  return lowering.lowerDrivenNests(*records, bound, nests, *fleet, indexWidth, /*sayAll=*/options.report);
+  if (failed(lowering.lowerDrivenNests(*records, bound, nests, *fleet, indexWidth, /*sayAll=*/options.report)))
+    return failure();
+  return lowering.finishJitCalls();
 }

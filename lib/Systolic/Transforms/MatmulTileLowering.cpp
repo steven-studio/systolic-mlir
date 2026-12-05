@@ -17,6 +17,7 @@
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -762,6 +763,75 @@ Value mlir::systolic::materializeProductMatrices(OpBuilder &builder, Location lo
 // A GEMM whose extents are values of the run.
 // --------------------------------------------------------------------------------------
 
+namespace {
+/// A[i][k], B[k][j], C[i][j]: the axis (0 I, 1 J, 2 K) of each operand's rows and columns.
+constexpr unsigned kAxisOfView[3][2] = {{0, 2}, {2, 1}, {0, 1}};
+
+/// The run-time test of a GEMM whose extents are values of the run, a conjunct at a time, in
+/// this order: every extent of the run at least 1, every conjunct of the record's guard, and
+/// the six extents the three views need. No range bounds an extent from above. Both
+/// strategies (emitDynamicExtentTiles, emitDynamicExtentJitCall) test with it.
+struct DynamicExtentTest {
+  OpBuilder &builder;
+  Location loc;
+  Value ok;
+  size_t conjuncts = 0;
+
+  Value valueOf(const RunValue &v) {
+    if (v.value)
+      return v.value;
+    auto type = cast<MemRefType>(v.memref.getType());
+    if (!type.isDynamicDim(v.dimension))
+      return indexConstant(builder, loc, type.getDimSize(v.dimension));
+    return memref::DimOp::create(builder, loc, v.memref, indexConstant(builder, loc, v.dimension));
+  }
+  Value compare(arith::CmpIPredicate predicate, Value left, Value right) {
+    return arith::CmpIOp::create(builder, loc, predicate, left, right);
+  }
+  void conjoin(Value condition) {
+    ok = ok ? Value(arith::AndIOp::create(builder, loc, ok, condition)) : condition;
+    ++conjuncts;
+  }
+  /// Every extent of the run at least 1, and every conjunct of the record's guard.
+  void conjoinRecord(const DynamicExtentTiles &g) {
+    for (unsigned a = 0; a < 3; ++a)
+      if (g.upper[a])
+        conjoin(compare(arith::CmpIPredicate::sge, g.upper[a], indexConstant(builder, loc, 1)));
+    for (const DynamicExtentTiles::Guard &guard : g.guards) {
+      Value need = indexConstant(builder, loc, guard.constant);
+      for (const auto &[coefficient, term] : guard.terms) {
+        if (coefficient == 0)
+          continue;
+        Value product = valueOf(term);
+        if (coefficient != 1)
+          product = arith::MulIOp::create(builder, loc, product, indexConstant(builder, loc, coefficient));
+        need = arith::AddIOp::create(builder, loc, need, product);
+      }
+      conjoin(compare(arith::CmpIPredicate::uge, valueOf(guard.extent), need));
+    }
+  }
+  /// extent(A, 0) >= M, extent(A, 1) >= K, extent(B, 0) >= K, extent(B, 1) >= N,
+  /// extent(C, 0) >= M and extent(C, 1) >= N, by this reading of the three views, where the
+  /// extent or the bound is a value of the run; `upper` holds M, N and K.
+  void conjoinViews(const DynamicExtentTiles &g, const std::array<Value, 3> &upper) {
+    for (unsigned x = 0; x < 3; ++x)
+      for (unsigned d = 0; d < 2; ++d) {
+        const unsigned a = kAxisOfView[x][d];
+        auto type = cast<MemRefType>(g.memref[x].getType());
+        if (!type.isDynamicDim(d) && !g.upper[a])
+          continue; // Both constants: compared by whoever filled `g` in.
+        conjoin(compare(arith::CmpIPredicate::uge, valueOf(RunValue{Value(), g.memref[x], d}), upper[a]));
+      }
+  }
+  /// The test: true where it has no conjunct.
+  Value result() {
+    if (!ok)
+      ok = arith::ConstantIntOp::create(builder, loc, 1, 1);
+    return ok;
+  }
+};
+} // namespace
+
 size_t mlir::systolic::emitDynamicExtentTiles(OpBuilder &builder, Location loc,
                                               const DynamicExtentTiles &g, int64_t tile,
                                               const std::optional<SystolicTilePlan> &plan,
@@ -769,40 +839,10 @@ size_t mlir::systolic::emitDynamicExtentTiles(OpBuilder &builder, Location loc,
   Operation *anchor = g.anchor;
   MLIRContext *context = builder.getContext();
   builder.setInsertionPoint(anchor);
-  auto valueOf = [&](const RunValue &v) -> Value {
-    if (v.value)
-      return v.value;
-    auto type = cast<MemRefType>(v.memref.getType());
-    if (!type.isDynamicDim(v.dimension))
-      return indexConstant(builder, loc, type.getDimSize(v.dimension));
-    return memref::DimOp::create(builder, loc, v.memref, indexConstant(builder, loc, v.dimension));
-  };
-  auto compare = [&](arith::CmpIPredicate predicate, Value left, Value right) -> Value {
-    return arith::CmpIOp::create(builder, loc, predicate, left, right);
-  };
   // ok: every extent of the run at least 1, the record's guard, and the six extents the three
   // views need. No range bounds an extent from above.
-  Value ok;
-  size_t conjuncts = 0;
-  auto conjoin = [&](Value condition) {
-    ok = ok ? Value(arith::AndIOp::create(builder, loc, ok, condition)) : condition;
-    ++conjuncts;
-  };
-  for (unsigned a = 0; a < 3; ++a)
-    if (g.upper[a])
-      conjoin(compare(arith::CmpIPredicate::sge, g.upper[a], indexConstant(builder, loc, 1)));
-  for (const DynamicExtentTiles::Guard &guard : g.guards) {
-    Value need = indexConstant(builder, loc, guard.constant);
-    for (const auto &[coefficient, term] : guard.terms) {
-      if (coefficient == 0)
-        continue;
-      Value product = valueOf(term);
-      if (coefficient != 1)
-        product = arith::MulIOp::create(builder, loc, product, indexConstant(builder, loc, coefficient));
-      need = arith::AddIOp::create(builder, loc, need, product);
-    }
-    conjoin(compare(arith::CmpIPredicate::uge, valueOf(guard.extent), need));
-  }
+  DynamicExtentTest test{builder, loc};
+  test.conjoinRecord(g);
   std::array<Value, 3> upper, full;
   Value zero = indexConstant(builder, loc, 0), step = indexConstant(builder, loc, tile);
   for (unsigned a = 0; a < 3; ++a) {
@@ -815,17 +855,10 @@ size_t mlir::systolic::emitDynamicExtentTiles(OpBuilder &builder, Location loc,
     full[a] = arith::SubIOp::create(builder, loc, upper[a], arith::RemSIOp::create(builder, loc, upper[a], step));
   }
   // A[i][k], B[k][j], C[i][j]: the axis of each operand's rows and columns.
-  const unsigned axisOf[3][2] = {{0, 2}, {2, 1}, {0, 1}};
-  for (unsigned x = 0; x < 3; ++x)
-    for (unsigned d = 0; d < 2; ++d) {
-      const unsigned a = axisOf[x][d];
-      auto type = cast<MemRefType>(g.memref[x].getType());
-      if (!type.isDynamicDim(d) && !g.upper[a])
-        continue; // Both constants: compared by whoever filled `g` in.
-      conjoin(compare(arith::CmpIPredicate::uge, valueOf(RunValue{Value(), g.memref[x], d}), upper[a]));
-    }
-  if (!ok)
-    ok = arith::ConstantIntOp::create(builder, loc, 1, 1);
+  const auto &axisOf = kAxisOfView;
+  test.conjoinViews(g, upper);
+  Value ok = test.result();
+  const size_t conjuncts = test.conjuncts;
 
   auto branch = scf::IfOp::create(builder, loc, ok, /*withElseRegion=*/true);
   builder.setInsertionPoint(branch.getThenRegion().front().getTerminator());
@@ -880,4 +913,83 @@ size_t mlir::systolic::emitDynamicExtentTiles(OpBuilder &builder, Location loc,
   // Elsewhere: the nest as written.
   anchor->moveBefore(branch.getElseRegion().front().getTerminator());
   return conjuncts;
+}
+
+FunctionType mlir::systolic::dynamicExtentJitCalleeType(MLIRContext *context) {
+  Type index = IndexType::get(context), i8 = IntegerType::get(context, 8), i32 = IntegerType::get(context, 32);
+  auto view = MemRefType::get({ShapedType::kDynamic, ShapedType::kDynamic}, Float32Type::get(context));
+  auto bytes = MemRefType::get({ShapedType::kDynamic}, i8);
+  return FunctionType::get(context, {view, view, view, index, index, index, bytes}, {i32});
+}
+
+size_t mlir::systolic::emitDynamicExtentJitCall(OpBuilder &builder, Location loc,
+                                                const DynamicExtentTiles &g, StringRef callee,
+                                                StringRef templateText) {
+  Operation *anchor = g.anchor;
+  MLIRContext *context = builder.getContext();
+  auto module = anchor->getParentOfType<ModuleOp>();
+  Type i1 = builder.getI1Type(), i8 = builder.getI8Type(), i32 = builder.getI32Type();
+  auto viewType = MemRefType::get({ShapedType::kDynamic, ShapedType::kDynamic}, Float32Type::get(context));
+  auto bytesType = MemRefType::get({int64_t(templateText.size())}, i8);
+  auto anyBytesType = MemRefType::get({ShapedType::kDynamic}, i8);
+
+  // At the top of the module: the template's bytes, and the callee, declared once.
+  std::string symbol;
+  {
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPointToStart(module.getBody());
+    for (unsigned n = 0;; ++n) {
+      symbol = (llvm::Twine("__systolic_jit_template_") + llvm::Twine(n)).str();
+      if (!SymbolTable::lookupSymbolIn(module, symbol))
+        break;
+    }
+    ArrayRef<int8_t> bytes(reinterpret_cast<const int8_t *>(templateText.data()), templateText.size());
+    auto initial = DenseElementsAttr::get(RankedTensorType::get(bytesType.getShape(), i8), bytes);
+    memref::GlobalOp::create(builder, loc, symbol, builder.getStringAttr("private"), bytesType, initial,
+                             /*constant=*/true, /*alignment=*/IntegerAttr());
+    if (!SymbolTable::lookupSymbolIn(module, callee)) {
+      auto declaration = func::FuncOp::create(builder, loc, callee, dynamicExtentJitCalleeType(context));
+      declaration.setPrivate();
+      declaration->setAttr(LLVM::LLVMDialect::getEmitCWrapperAttrName(), UnitAttr::get(context));
+    }
+  }
+
+  // The test, the same conjuncts in the same order as emitDynamicExtentTiles'.
+  builder.setInsertionPoint(anchor);
+  DynamicExtentTest test{builder, loc};
+  test.conjoinRecord(g);
+  std::array<Value, 3> upper;
+  for (unsigned a = 0; a < 3; ++a)
+    upper[a] = g.upper[a] ? g.upper[a] : indexConstant(builder, loc, g.constantUpper[a]);
+  test.conjoinViews(g, upper);
+  Value ok = test.result();
+
+  // ran = ok ? callee(A, B, C, M, N, K, template) == 0 : false
+  auto attempt = scf::IfOp::create(builder, loc, TypeRange{i1}, ok, /*withElseRegion=*/true);
+  {
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPointToStart(&attempt.getThenRegion().front());
+    SmallVector<Value, 7> operands;
+    for (unsigned x = 0; x < 3; ++x) {
+      Value view = g.memref[x];
+      if (view.getType() != viewType)
+        view = memref::CastOp::create(builder, loc, viewType, view);
+      operands.push_back(view);
+    }
+    operands.append(upper.begin(), upper.end());
+    Value bytes = memref::GetGlobalOp::create(builder, loc, bytesType, symbol);
+    operands.push_back(memref::CastOp::create(builder, loc, anyBytesType, bytes));
+    auto call = func::CallOp::create(builder, loc, callee, TypeRange{i32}, operands);
+    Value ran = arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq, call.getResult(0),
+                                      arith::ConstantIntOp::create(builder, loc, 0, 32));
+    scf::YieldOp::create(builder, loc, ran);
+    builder.setInsertionPointToStart(&attempt.getElseRegion().front());
+    scf::YieldOp::create(builder, loc, ValueRange{arith::ConstantIntOp::create(builder, loc, 0, 1)});
+  }
+  // if !ran: the nest as written.
+  Value notRan =
+      arith::XOrIOp::create(builder, loc, attempt.getResult(0), arith::ConstantIntOp::create(builder, loc, 1, 1));
+  auto fallback = scf::IfOp::create(builder, loc, notRan, /*withElseRegion=*/false);
+  anchor->moveBefore(fallback.getThenRegion().front().getTerminator());
+  return test.conjuncts;
 }

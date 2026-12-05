@@ -126,6 +126,7 @@ void mlir::systolic::registerSystolicPasses() {
   registerSystolicBinarySearchTileMatmulPass();
   registerSystolicMaterializeSchedulePass();
   registerLowerFromRecordsPass();
+  registerSpecializeDynamicGemmPass();
   registerDeclareFpgaFleetPass();
   registerSystolicScheduleOverlapPass();
   registerSystolicPipelines();

@@ -1,8 +1,10 @@
 //===- MatmulTileLowering.h - What the GEMM lowerings share ------*- C++ -*-===//
 //
 // The steps that a lowering of a GEMM C += A * B to systolic.matmul_tile takes, whichever
-// analysis found the GEMM. Their one caller is the lowering of a loop nest from its record
-// (RecordDrivenLowering.cpp). One implementation of each:
+// analysis found the GEMM. Their callers are the lowering of a loop nest from its record
+// (RecordDrivenLowering.cpp) and, on the experimental branch feat/dynamic-orcjit-hetero, the
+// run-time specialization of a GEMM whose extents are values of the run (DynamicGemmJit.cpp).
+// One implementation of each:
 //
 //   provablyDisjointFromOutput   the alias gate: A and B apart from C
 //   LogicalOperand               an operand as the logical matrix it holds
@@ -396,6 +398,29 @@ struct DynamicExtentTiles {
 size_t emitDynamicExtentTiles(OpBuilder &builder, Location loc, const DynamicExtentTiles &g,
                               int64_t tile, const std::optional<SystolicTilePlan> &plan,
                               const SystolicFleet &fleet, int64_t &nextGemmIndex);
+
+/// EXPERIMENTAL (dynamic-strategy=orcjit-hetero, Systolic/DynamicGemmJit.h). In place of the
+/// nest of `g`, under the same test as emitDynamicExtentTiles (the same conjuncts, in the same
+/// order), one call of the runtime's `callee` instead of tiles:
+///
+///   ran = ok ? callee(A, B, C, M, N, K, template) == 0 : false
+///   if !ran:
+///     the nest as written
+///
+/// A, B and C cast to memref<?x?xf32> where their type is another; M, N and K the values the
+/// loops run to (constants where a loop runs to one); the template `templateText`'s bytes, a
+/// private constant memref.global of i8 named __systolic_jit_template_<n>, cast to
+/// memref<?xi8>. `callee` is declared once in the module, private, with
+/// llvm.emit_c_interface: (memref<?x?xf32> x 3, index x 3, memref<?xi8>) -> i32. The callee
+/// returns 0 when it ran the GEMM and non-zero, having written nothing, when it did not; the
+/// nest then runs as written. Returns how many conjuncts ok has. Every root of `g` must cast
+/// to memref<?x?xf32> (Systolic/DynamicGemmJit.h checks it first).
+size_t emitDynamicExtentJitCall(OpBuilder &builder, Location loc, const DynamicExtentTiles &g,
+                                StringRef callee, StringRef templateText);
+
+/// The type emitDynamicExtentJitCall declares its callee with:
+/// (memref<?x?xf32> x 3, index x 3, memref<?xi8>) -> i32.
+FunctionType dynamicExtentJitCalleeType(MLIRContext *context);
 
 } // namespace systolic
 } // namespace mlir

@@ -33,6 +33,10 @@
 namespace mlir {
 namespace systolic {
 
+/// The values of dynamic-strategy (RecordDrivenOptions::dynamicStrategy).
+constexpr const char *kDynamicStrategyTiles = "tiles";
+constexpr const char *kDynamicStrategyOrcJitHetero = "orcjit-hetero";
+
 /// What the lowering from a record reads of a pass's options.
 struct RecordDrivenOptions {
   /// The most iterations a nest's domain may have for tables of its addresses.
@@ -48,6 +52,12 @@ struct RecordDrivenOptions {
   /// (Systolic/DynamicExtentLowering.h): tiles of dynamicTile x dynamicTile x dynamicTile,
   /// and the nest itself over what they leave.
   int64_t dynamicTile = 4;
+  /// How such a GEMM is lowered: kDynamicStrategyTiles (the default), the tiles above; or,
+  /// EXPERIMENTAL, kDynamicStrategyOrcJitHetero (Systolic/DynamicGemmJit.h), one call of the
+  /// runtime that specializes the GEMM to the run's extents and plans it at run time.
+  std::string dynamicStrategy = "tiles";
+  /// With kDynamicStrategyOrcJitHetero: a file to write each GEMM's template to, or empty.
+  std::string jitTemplateOut;
   /// The front end's hand-off (Systolic/FrontendHandoff.h), or empty: with it, only a nest it
   /// accepts is lowered.
   std::string handoffPath;
