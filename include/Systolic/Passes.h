@@ -56,6 +56,13 @@ void registerSystolicMaterializeSchedulePass();
 std::unique_ptr<Pass> createLowerFromRecordsPass();
 void registerLowerFromRecordsPass();
 
+/// EXPERIMENTAL --systolic-specialize-dynamic-gemm="m=M n=N k=K [report=true]"
+/// (DynamicGemmJit.cpp): on a template of dynamic-strategy=orcjit-hetero
+/// (Systolic/DynamicGemmJit.h), the steps the runtime takes for one shape before it
+/// compiles: the extents as constants, then the static lowering's plan and tiles.
+std::unique_ptr<Pass> createSpecializeDynamicGemmPass();
+void registerSpecializeDynamicGemmPass();
+
 /// --systolic-declare-fpga-fleet: the systolic.device ops of the 1x8x8 + 3x4x4
 /// bitstream (Systolic/FpgaFleet.h), for input that declares no target.
 void registerDeclareFpgaFleetPass();

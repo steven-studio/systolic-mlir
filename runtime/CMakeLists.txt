@@ -26,3 +26,6 @@ target_link_libraries(systolic_fpga_runtime
   PUBLIC
     PkgConfig::LIBFTDI1
 )
+
+# EXPERIMENTAL: the runtime of dynamic-strategy=orcjit-hetero (orcjit/systolic_orcjit.h).
+add_subdirectory(orcjit)

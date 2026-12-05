@@ -81,6 +81,21 @@ struct LowerFromRecordsPass : public PassWrapper<LowerFromRecordsPass, Operation
                      "a run-time test of the record's guard, at every value of the extents, and the nest itself runs over "
                      "what they leave and where the test fails"),
       llvm::cl::init(4)};
+  Option<std::string> dynamicStrategy{
+      *this, "dynamic-strategy",
+      llvm::cl::desc("How a GEMM whose extents are values of the run is lowered: tiles (default), "
+                     "the tiles of dynamic-tile above; or orcjit-hetero (EXPERIMENTAL, "
+                     "Systolic/DynamicGemmJit.h), one call of the runtime systolic_orcjit_hetero_gemm "
+                     "under the same run-time test, which specializes the GEMM to the run's M, N and K, "
+                     "plans it over the fleet and compiles it at run time (link the program with the "
+                     "library systolic_orcjit); the nest itself runs where the test fails"),
+      llvm::cl::init("tiles")};
+  Option<std::string> jitTemplateOut{
+      *this, "jit-template-out",
+      llvm::cl::desc("With dynamic-strategy=orcjit-hetero: also write the template of each such GEMM, "
+                     "the module the runtime specializes, to this file (modules separated by "
+                     "`// -----`), for tests and inspection"),
+      llvm::cl::init("")};
   Option<bool> assumeNoAlias{
       *this, "assume-no-alias",
       llvm::cl::desc("Assume that A and B never overlap C. Without it, the operands must be "
@@ -130,6 +145,16 @@ struct LowerFromRecordsPass : public PassWrapper<LowerFromRecordsPass, Operation
       return;
     }
     options.dynamicTile = dynamicTile;
+    const std::string &strategy = dynamicStrategy.getValue();
+    if (strategy != kDynamicStrategyTiles && strategy != kDynamicStrategyOrcJitHetero) {
+      getOperation().emitError() << "systolic-lower-from-records: dynamic-strategy is " << kDynamicStrategyTiles
+                                 << " (the default) or " << kDynamicStrategyOrcJitHetero << ", not '"
+                                 << strategy << "'";
+      signalPassFailure();
+      return;
+    }
+    options.dynamicStrategy = dynamicStrategy.getValue();
+    options.jitTemplateOut = jitTemplateOut.getValue();
     options.handoffPath = handoff.getValue();
     options.assumeNoAlias = assumeNoAlias;
     options.allowFpReassociation = allowFpReassociation;
