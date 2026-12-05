@@ -757,3 +757,127 @@ Value mlir::systolic::materializeProductMatrices(OpBuilder &builder, Location lo
   }
   return products;
 }
+
+// --------------------------------------------------------------------------------------
+// A GEMM whose extents are values of the run.
+// --------------------------------------------------------------------------------------
+
+size_t mlir::systolic::emitDynamicExtentTiles(OpBuilder &builder, Location loc,
+                                              const DynamicExtentTiles &g, int64_t tile,
+                                              const std::optional<SystolicTilePlan> &plan,
+                                              const SystolicFleet &fleet, int64_t &nextGemmIndex) {
+  Operation *anchor = g.anchor;
+  MLIRContext *context = builder.getContext();
+  builder.setInsertionPoint(anchor);
+  auto valueOf = [&](const RunValue &v) -> Value {
+    if (v.value)
+      return v.value;
+    auto type = cast<MemRefType>(v.memref.getType());
+    if (!type.isDynamicDim(v.dimension))
+      return indexConstant(builder, loc, type.getDimSize(v.dimension));
+    return memref::DimOp::create(builder, loc, v.memref, indexConstant(builder, loc, v.dimension));
+  };
+  auto compare = [&](arith::CmpIPredicate predicate, Value left, Value right) -> Value {
+    return arith::CmpIOp::create(builder, loc, predicate, left, right);
+  };
+  // ok: every extent of the run at least 1, the record's guard, and the six extents the three
+  // views need. No range bounds an extent from above.
+  Value ok;
+  size_t conjuncts = 0;
+  auto conjoin = [&](Value condition) {
+    ok = ok ? Value(arith::AndIOp::create(builder, loc, ok, condition)) : condition;
+    ++conjuncts;
+  };
+  for (unsigned a = 0; a < 3; ++a)
+    if (g.upper[a])
+      conjoin(compare(arith::CmpIPredicate::sge, g.upper[a], indexConstant(builder, loc, 1)));
+  for (const DynamicExtentTiles::Guard &guard : g.guards) {
+    Value need = indexConstant(builder, loc, guard.constant);
+    for (const auto &[coefficient, term] : guard.terms) {
+      if (coefficient == 0)
+        continue;
+      Value product = valueOf(term);
+      if (coefficient != 1)
+        product = arith::MulIOp::create(builder, loc, product, indexConstant(builder, loc, coefficient));
+      need = arith::AddIOp::create(builder, loc, need, product);
+    }
+    conjoin(compare(arith::CmpIPredicate::uge, valueOf(guard.extent), need));
+  }
+  std::array<Value, 3> upper, full;
+  Value zero = indexConstant(builder, loc, 0), step = indexConstant(builder, loc, tile);
+  for (unsigned a = 0; a < 3; ++a) {
+    if (!g.upper[a]) {
+      upper[a] = indexConstant(builder, loc, g.constantUpper[a]);
+      full[a] = indexConstant(builder, loc, g.constantUpper[a] - g.constantUpper[a] % tile);
+      continue;
+    }
+    upper[a] = g.upper[a];
+    full[a] = arith::SubIOp::create(builder, loc, upper[a], arith::RemSIOp::create(builder, loc, upper[a], step));
+  }
+  // A[i][k], B[k][j], C[i][j]: the axis of each operand's rows and columns.
+  const unsigned axisOf[3][2] = {{0, 2}, {2, 1}, {0, 1}};
+  for (unsigned x = 0; x < 3; ++x)
+    for (unsigned d = 0; d < 2; ++d) {
+      const unsigned a = axisOf[x][d];
+      auto type = cast<MemRefType>(g.memref[x].getType());
+      if (!type.isDynamicDim(d) && !g.upper[a])
+        continue; // Both constants: compared by whoever filled `g` in.
+      conjoin(compare(arith::CmpIPredicate::uge, valueOf(RunValue{Value(), g.memref[x], d}), upper[a]));
+    }
+  if (!ok)
+    ok = arith::ConstantIntOp::create(builder, loc, 1, 1);
+
+  auto branch = scf::IfOp::create(builder, loc, ok, /*withElseRegion=*/true);
+  builder.setInsertionPoint(branch.getThenRegion().front().getTerminator());
+  // The tiles.
+  {
+    OpBuilder::InsertionGuard guard(builder);
+    std::array<Value, 3> at;
+    for (unsigned a = 0; a < 3; ++a) {
+      auto loop = scf::ForOp::create(builder, loc, zero, full[a], step);
+      builder.setInsertionPoint(loop.getBody()->getTerminator());
+      at[a] = loop.getInductionVar();
+    }
+    Type elementType = cast<MemRefType>(g.memref[2].getType()).getElementType();
+    auto tensorType = RankedTensorType::get({tile, tile}, elementType);
+    std::array<Value, 3> view, tensor;
+    for (unsigned x = 0; x < 3; ++x) {
+      SmallVector<OpFoldResult, 2> offsets{at[axisOf[x][0]], at[axisOf[x][1]]};
+      SmallVector<OpFoldResult, 2> sizes{builder.getIndexAttr(tile), builder.getIndexAttr(tile)};
+      SmallVector<OpFoldResult, 2> strides{builder.getIndexAttr(1), builder.getIndexAttr(1)};
+      view[x] = memref::SubViewOp::create(builder, loc, g.memref[x], offsets, sizes, strides);
+      tensor[x] = bufferization::ToTensorOp::create(builder, loc, tensorType, view[x], /*restrict=*/true,
+                                                    /*writable=*/x == 2);
+    }
+    Value result =
+        emitMatmulTiles(builder, loc, tensor[0], tensor[1], tensor[2], tile, tile, tile, plan, fleet, nextGemmIndex);
+    writeBackMatmulResult(builder, loc, result, view[2]);
+  }
+  // The nest again, over what the tiles leave.
+  auto again = [&](std::array<Value, 3> lower, std::array<Value, 3> higher) {
+    Operation *copy = builder.clone(*anchor);
+    std::array<Operation *, 3> loops{copy, nullptr, nullptr};
+    for (unsigned d = 1; d < 3; ++d)
+      for (Operation &op : loops[d - 1]->getRegion(0).front())
+        if (isa<scf::ForOp, affine::AffineForOp>(op))
+          loops[d] = &op;
+    AffineMap symbol = AffineMap::get(0, 1, getAffineSymbolExpr(0, context));
+    for (unsigned a = 0; a < 3; ++a) {
+      Operation *loop = loops[g.depth[a]];
+      if (auto f = dyn_cast<scf::ForOp>(loop)) {
+        f.setLowerBound(lower[a]);
+        f.setUpperBound(higher[a]);
+      } else {
+        auto affineLoop = cast<affine::AffineForOp>(loop);
+        affineLoop.setLowerBound(ValueRange{lower[a]}, symbol);
+        affineLoop.setUpperBound(ValueRange{higher[a]}, symbol);
+      }
+    }
+  };
+  again({zero, zero, full[2]}, {full[0], full[1], upper[2]});
+  again({zero, full[1], zero}, {full[0], upper[1], upper[2]});
+  again({full[0], zero, zero}, {upper[0], upper[1], upper[2]});
+  // Elsewhere: the nest as written.
+  anchor->moveBefore(branch.getElseRegion().front().getTerminator());
+  return conjuncts;
+}

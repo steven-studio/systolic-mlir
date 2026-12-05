@@ -74,6 +74,13 @@ struct LowerFromRecordsPass : public PassWrapper<LowerFromRecordsPass, Operation
                      "the nest's order. Off by default: such a nest has no reduction for an array "
                      "to run, and each iteration costs an invocation; it is then left as it is"),
       llvm::cl::init(false)};
+  Option<int64_t> dynamicTile{
+      *this, "dynamic-tile",
+      llvm::cl::desc("The side of the tiles of a GEMM whose extents are values of the run (a record "
+                     "with gemm.dynamic_bounds): the tiles are of this size in I, J and K, run under "
+                     "a run-time test of the record's guard, at every value of the extents, and the nest itself runs over "
+                     "what they leave and where the test fails"),
+      llvm::cl::init(4)};
   Option<bool> assumeNoAlias{
       *this, "assume-no-alias",
       llvm::cl::desc("Assume that A and B never overlap C. Without it, the operands must be "
@@ -117,6 +124,12 @@ struct LowerFromRecordsPass : public PassWrapper<LowerFromRecordsPass, Operation
     RecordDrivenOptions options;
     options.recordTableBudget = recordTableBudget;
     options.allowScalarElementwise = scalarElementwise;
+    if (dynamicTile < 1) {
+      getOperation().emitError() << "systolic-lower-from-records: dynamic-tile is the side of a tile, at least 1";
+      signalPassFailure();
+      return;
+    }
+    options.dynamicTile = dynamicTile;
     options.handoffPath = handoff.getValue();
     options.assumeNoAlias = assumeNoAlias;
     options.allowFpReassociation = allowFpReassociation;

@@ -44,6 +44,10 @@ struct RecordDrivenOptions {
   /// reduction for an array to run and costs one invocation per iteration, so it is left on
   /// the host unless this is set.
   bool allowScalarElementwise = false;
+  /// The side of the tiles of a GEMM whose extents are values of the run
+  /// (Systolic/DynamicExtentLowering.h): tiles of dynamicTile x dynamicTile x dynamicTile,
+  /// and the nest itself over what they leave.
+  int64_t dynamicTile = 4;
   /// The front end's hand-off (Systolic/FrontendHandoff.h), or empty: with it, only a nest it
   /// accepts is lowered.
   std::string handoffPath;

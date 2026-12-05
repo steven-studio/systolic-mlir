@@ -342,6 +342,61 @@ Value materializeZeroMatrix(OpBuilder &builder, Location loc, std::array<int64_t
 void scatterAddByInverseMap(OpBuilder &builder, Location loc, Value matrix, Value targets,
                             Value cMemref);
 
+/// A value of the run that a GEMM with symbolic extents reads: an SSA value of type index
+/// (`value`), or, without one, the extent of `memref` in `dimension`.
+struct RunValue {
+  Value value;
+  Value memref;
+  unsigned dimension = 0;
+};
+
+/// A GEMM C += A * B whose extents M, N and K are values of the run: a perfect nest of three
+/// loops (scf.for or affine.for) at `anchor`, each from 0 by 1 to a constant or to an SSA
+/// value, over three memrefs of rank 2 read as A[i][k], B[k][j] and C[i][j]. Whoever fills
+/// this in has compared all of it with the nest and with the nest's record.
+struct DynamicExtentTiles {
+  Operation *anchor = nullptr;
+  /// The depth in the nest (0 the outermost) of the loop of I, of J and of K.
+  std::array<unsigned, 3> depth{0, 1, 2};
+  /// Where each of them stops: an SSA value, or without one the constant.
+  std::array<Value, 3> upper;
+  std::array<int64_t, 3> constantUpper{0, 0, 0};
+  /// A, B and C.
+  std::array<Value, 3> memref;
+  /// The record's runtime guard: extent >=u constant + the sum of coefficient * value.
+  struct Guard {
+    RunValue extent;
+    int64_t constant = 0;
+    SmallVector<std::pair<int64_t, RunValue>, 2> terms;
+  };
+  SmallVector<Guard> guards;
+};
+
+/// The GEMM of `g` in tiles of tile x tile x tile, in place of its nest, without padding:
+///
+///   ok = M >= 1, N >= 1 and K >= 1 (of those that are values of the run), every conjunct of
+///        the record's guard, and, by this function's own reading of the three views,
+///        extent(A, 0) >= M, extent(A, 1) >= K, extent(B, 0) >= K, extent(B, 1) >= N,
+///        extent(C, 0) >= M, extent(C, 1) >= N. No range bounds M, N or K from above.
+///   if ok:
+///     for it = 0 to M - M mod tile step tile, jt likewise over N, kt likewise over K:
+///       C[it.., jt..] += A[it.., kt..] * B[kt.., jt..]   the tiles of `plan`, or one
+///                                                         systolic.matmul_tile without one
+///     the nest again over k in [K - K mod tile, K) of the cells the tiles cover,
+///     the nest again over j in [N - N mod tile, N) of the rows the tiles cover,
+///     the nest again over i in [M - M mod tile, M)
+///   else:
+///     the nest as written
+///
+/// The three copies of the nest are the nest's own operations with other bounds; every cell
+/// of C gets its terms of k below K - K mod tile from the tiles, in the order of kt, and the
+/// others after them, from a copy. Where ok does not hold nothing is changed. Returns how
+/// many conjuncts ok has. An affine.for nest must be in the top-level block of its function:
+/// its copies' bounds are symbols computed before the test.
+size_t emitDynamicExtentTiles(OpBuilder &builder, Location loc, const DynamicExtentTiles &g,
+                              int64_t tile, const std::optional<SystolicTilePlan> &plan,
+                              const SystolicFleet &fleet, int64_t &nextGemmIndex);
+
 } // namespace systolic
 } // namespace mlir
 

@@ -14,6 +14,7 @@ add_mlir_dialect_library(MLIRSystolicTransforms
   FrontendHandoff.cpp
   NestBinding.cpp
   NestRecordLowering.cpp
+  DynamicExtentLowering.cpp
   BoostNoExceptions.cpp
   SystolicScheduling.cpp
   SystolicTilePlan.cpp

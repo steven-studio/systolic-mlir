@@ -10,6 +10,7 @@
 
 #include "Systolic/RecordDrivenLowering.h"
 
+#include "Systolic/DynamicExtentLowering.h"
 #include "Systolic/FrontendHandoff.h"
 #include "Systolic/MatmulTileLowering.h"
 #include "Systolic/NestRecordLowering.h"
@@ -260,6 +261,46 @@ struct RecordDriven : RecordDrivenOptions {
     return success();
   }
 
+  /// A GEMM whose extents are values of the run, from its record
+  /// (Systolic/DynamicExtentLowering.h): the alias gate and the floating-point policy as for
+  /// every GEMM, the plan of one tile, and the tiles under the run-time test of the record's
+  /// guard, at every value of the extents, the nest itself over what they leave and where the
+  /// test fails.
+  LogicalResult lowerDynamicExtents(const DynamicExtentNest &g, const SystolicFleet &fleet, std::string &why,
+                                    bool &hardError) {
+    Operation *anchor = g.tiles.anchor;
+    Value C = g.tiles.memref[2];
+    for (auto [operand, name] : {std::pair{g.tiles.memref[0], "A"}, std::pair{g.tiles.memref[1], "B"}})
+      if (!provablyDisjointFromOutput(operand, C, assumeNoAlias)) {
+        why = (llvm::Twine(name) +
+               " may overlap C; declare the arguments llvm.noalias (C restrict) or pass assume-no-alias")
+                  .str();
+        return failure();
+      }
+    if (!g.reassoc && !allowFpReassociation) {
+      why = "floating-point reassociation is not permitted: the systolic execution sums each "
+            "tile from zero and adds the sum to C, a different order of IEEE additions than "
+            "the loop's (mark the accumulation reassoc, or pass allow-fp-reassociation)";
+      return failure();
+    }
+    std::optional<SystolicTilePlan> plan;
+    size_t regions = 0;
+    if (failed(planMatmulTiles(anchor, dynamicTile, dynamicTile, dynamicTile, fleet, sharedReadBytesPerCycle,
+                               costModel, operandPath, plan, regions, why, hardError)))
+      return failure();
+    OpBuilder builder(anchor);
+    Location loc = anchor->getLoc();
+    Operation *parent = anchor->getParentOp();
+    const size_t conjuncts = emitDynamicExtentTiles(builder, loc, g.tiles, dynamicTile, plan, fleet, nextGemmIndex);
+    if (report)
+      parent->emitRemark() << "GEMM of " << g.where << " with symbolic extents (" << g.summary
+                           << ") lowered from its record as tiles of " << dynamicTile << "x" << dynamicTile << "x"
+                           << dynamicTile << ", " << regions << " exact region(s) each, under a run-time guard of "
+                           << conjuncts << " conjunct(s); the nest itself runs over what the tiles leave, and "
+                           << "as written where the guard fails";
+    return success();
+  }
+
   /// Stage 3 for each of `drivenNests`, in order: each lowered from its record, or a remark.
   LogicalResult lowerDrivenNests(const mlir::systolic::NestRecordFile &file,
                                  const mlir::systolic::BoundNests &bound,
@@ -278,9 +319,27 @@ struct RecordDriven : RecordDrivenOptions {
         why = (llvm::Twine("nest ") + llvm::Twine(handed->ordinal) + " of " +
                func::FuncOp(handed->function).getSymName() + ": " + notHanded)
                   .str();
-      else
+      else {
+        // A record whose extents are symbols has its own reading.
+        bool dynamic = false;
+        FailureOr<DynamicExtentNest> extents =
+            mlir::systolic::analyzeDynamicExtentNest(*records, bound, loop, indexWidth, dynamic, why);
+        if (dynamic) {
+          bool hardError = false;
+          if (succeeded(extents) && failed(lowerDynamicExtents(*extents, fleet, why, hardError))) {
+            if (hardError)
+              return failure();
+            why = extents->where + ": " + why;
+            extents = failure();
+          }
+          if (failed(extents))
+            loop->emitRemark() << "GEMM not lowered from its record: " << why;
+          continue;
+        }
+        why.clear();
         driven = mlir::systolic::analyzeRecordDrivenNest(*records, bound, loop, indexWidth, recordTableBudget,
                                                          allowScalarElementwise, why);
+      }
       // A refusal is said where the research found a multiply-accumulate in the nest (its
       // record has a GEMM), or always with sayAll (report=true in the records mode); other
       // loops stay as they are, silently.

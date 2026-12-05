@@ -579,7 +579,32 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   // windows from the nest.
   if (splitAxes && splitGuard)
     stepped = true;
-  if (*status != "VERIFIED" && !viewsUnmapped && !batched && !unitAxes && !splitAxes && !stepped) {
+  // A box whose extents are symbols: not mapped only because the upper bound of a level is a
+  // value of the run. One level each for I, J and K, none for P; and the record's own claim
+  // that every access is inside its root, under its scope and runtime guard.
+  bool dynamicExtents = false;
+  if (first && unmappedViews && !viewsUnmapped && !batched && !unitAxes && !splitAxes && !stepped &&
+      *status == "VERIFIED_NOT_MAPPED" && !refusals->empty()) {
+    bool only = true;
+    for (const json::Value &value : *refusals) {
+      std::optional<StringRef> text = value.getAsString();
+      only = only && text && text->starts_with("no constant extent: the upper bound of level ");
+    }
+    if (only && axesShape({false, false, false}, /*wantBatch=*/false)) {
+      const json::Object *g = record->getObject("gemm");
+      const json::Object *bounds = g ? g->getObject("dynamic_bounds") : nullptr;
+      const json::Object *inBounds = bounds ? bounds->getObject("in_bounds") : nullptr;
+      std::optional<StringRef> boundsStatus = inBounds ? inBounds->getString("status") : std::nullopt;
+      std::optional<StringRef> boundsTier = inBounds ? inBounds->getString("tier") : std::nullopt;
+      if (!boundsStatus || *boundsStatus != "PROVEN" || !boundsTier || *boundsTier != "SYMBOLIC" ||
+          !bounds->getArray("runtime_guard"))
+        return refuse("the record's extents are symbols, and it does not prove that every access of the nest "
+                      "is inside its root (gemm.dynamic_bounds.in_bounds)");
+      dynamicExtents = true;
+    }
+  }
+  if (*status != "VERIFIED" && !viewsUnmapped && !batched && !unitAxes && !splitAxes && !stepped &&
+      !dynamicExtents) {
     // The record's first refusal; of a record that is batched or has a coordinate without a
     // level and says more, the first refusal that is neither, since those two alone are read.
     std::string first;
@@ -592,9 +617,9 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   }
   if (!*orderedFold)
     return refuse("the record does not verify the ordered fold");
-  if (!refusals->empty() && !viewsUnmapped && !batched && !unitAxes && !splitAxes && !stepped)
+  if (!refusals->empty() && !viewsUnmapped && !batched && !unitAxes && !splitAxes && !stepped && !dynamicExtents)
     return refuse("the record has refusals");
-  if (!scope->empty())
+  if (!scope->empty() && !dynamicExtents)
     return refuse("the record's claims hold for a range of arguments only, and the lowering is for every value");
   const json::Object *gemm = fields.object(*record, "gemm", "nest");
   if (!gemm)
@@ -657,6 +682,7 @@ RecordAtNest checkRecordAtNest(const NestRecordFile &file, const BoundNests &bou
   out.outputsMayRepeat = outputsMayRepeat;
   out.stepped = stepped;
   out.demoted = demoted;
+  out.dynamicExtents = dynamicExtents;
   out.demotedAxis = demotedAxis;
   out.demotedGemm = std::move(demotedGemm);
   return out;

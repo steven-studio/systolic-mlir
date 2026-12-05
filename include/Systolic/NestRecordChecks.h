@@ -196,6 +196,19 @@ struct RecordAtNest {
   // `batched`, `unitAxes` and `outputsMayRepeat` are set: every check the lowering makes of a
   // batched GEMM is made of it. `demotedAxis` is the axis the level was of (0 I, 1 J, 2 K).
   bool demoted = false;
+  // With unmappedViews: the record is VERIFIED_NOT_MAPPED and its every refusal says only that
+  // the upper bound of a level is no constant ("no constant extent: the upper bound of level"):
+  // a box of one level each for I, J and K whose loops run to a value of the run, an argument
+  // of the function or an extent of a root (for i = 0 to %M). Theorem 13 holds at SYMBOLIC
+  // with logical tier SYMBOLIC over the record's scope, a range of each such value, and the
+  // record proves besides that every access of the nest is inside its root at every value of
+  // the index width that is at least 1 and satisfies its runtime guard, the scope aside
+  // (gemm.dynamic_bounds.in_bounds PROVEN at SYMBOLIC). Such a record alone may have a scope.
+  // The lowering compares each level's upper bound with the nest's own SSA value, and emits
+  // the tiles under a run-time test of the guard, at every value of the extents, the nest as
+  // written elsewhere (Systolic/DynamicExtentLowering.h, which says what the tiles rest on
+  // outside the scope).
+  bool dynamicExtents = false;
   int demotedAxis = -1;
   std::shared_ptr<llvm::json::Object> demotedGemm;
 };

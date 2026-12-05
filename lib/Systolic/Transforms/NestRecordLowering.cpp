@@ -1121,6 +1121,10 @@ FailureOr<RecordDrivenGemm> analyzeRecordDrivenNestAs(const NestRecordFile &file
     why = prefix + why;
     return failure();
   };
+  // A box whose extents are symbols is read by its own analysis (DynamicExtentLowering.cpp);
+  // nothing below reads a level that runs to a value of the run.
+  if (at.dynamicExtents)
+    return refuse("the record's extents are symbols, and this reading is of constant extents");
   NestRecordFields fields{why};
   const json::Object &gemm = *at.gemm;
   const json::Object &record = *at.record;
